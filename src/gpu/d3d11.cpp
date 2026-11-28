@@ -29,6 +29,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
+#include "gpu/fsr.h"
 #include "gpu/pipeline_cache.h"
 #include "gpu/smaa_shader.h"
 #include "gpu/smaa_textures.h"
@@ -556,6 +557,7 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     guest_w_ = width;
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
+    fsr::Load();
     if (!CreateDevice()) return false;
     if (!CreateSwapChain(hwnd)) return false;
     CreateBackBufferView();
