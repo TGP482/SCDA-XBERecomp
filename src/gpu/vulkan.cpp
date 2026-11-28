@@ -410,7 +410,7 @@ struct Tex {
     uint64_t sig = 0;
     uint64_t frame = 0;
     bool norm = false;  // a normalization cube
-    const Tex* swap = nullptr;  // the texture pack's image drawn in its place
+    Tex* swap = nullptr;  // the texture pack's image drawn in its place
     uint64_t pack_key = 0;      // its pack image is still loading
     uint32_t pack_gen = 0;      // texturedumper::Generation the key was taken at, 0 after new bytes
 };
@@ -694,7 +694,8 @@ private:
     void DeliverBuilt(uint64_t h, VkPipeline p);
     VkPipeline CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, bool compile, bool& pending);
     void UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
-                         GuestSize size, Bindings& b);
+                         GuestSize size, DrawConstants& c, Bindings& b);
+    void CaptureTextures(const State& s, const DrawTextures& stages);
     void SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages, Bindings& b);
     VkSampler EnsureSampler(const SamplerDesc& d);
     void SetViewportScissor(const State& s, uint32_t gw);
@@ -749,6 +750,11 @@ private:
     Image* PrepareCopySource(Target& t, Image& down);
     void CopyToBuffer(Image& src, const Buffer& b, uint32_t w, uint32_t h);
     bool ReadBack(Image& src, uint32_t w, uint32_t h, std::vector<uint8_t>& out);
+    // F3's capture: the targets as the frame leaves them, the textures its draws read
+    void FinishCapture(const Surface& front);
+    void CapStep(const Surface& rt);
+    void CapSave(Target& t, const char* name);
+    void CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name);
     struct Late;
     void ResetLate(Late& l, const Target& t);
     void RecordLateCopy(Late& l, uint32_t slot, Image& src);
@@ -895,6 +901,15 @@ private:
     std::unordered_map<uint32_t, Late> late_;
     std::mutex late_lock_;                    // DeliverLate runs on the title's thread
     std::atomic<uint64_t> presents_seen_{0};  // presents_ for DeliverLate
+
+    CaptureLog cap_;
+    // a texture a captured draw read, by guest data: saved from textures_ as the frame ends
+    struct CapTex {
+        uint32_t data;
+        uint32_t w;
+        uint32_t h;
+    };
+    std::vector<CapTex> cap_tex_;
 
     Assembled asm_;  // kept between draws for its buffers
     uint64_t presents_ = 0;
@@ -1946,6 +1961,11 @@ void VulkanBackend::DrawBloom(const PostInputs& in, const Target& t, uint32_t bw
 
 // the frame is read: exposure, bloom and tone mapping take the target back to 0..1
 void VulkanBackend::Resolve(Target& t) {
+    if (cap_.file) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_hdr_%08X", cap_.i, t.data);
+        CapSave(t, name);
+    }
     t.hdr = false;
     if (!EnsureFeedbackCopy(t)) return;
     uint32_t bw = std::max(1u, t.w / kBloomShrink);
@@ -2122,6 +2142,10 @@ void VulkanBackend::Occlusion(const State& s, const float p[kOcclusionParams]) {
     RECT rect = ScaledViewportRect(v, *rt);
     if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
     if (!EnsureAoTargets(rt->w, rt->h)) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u occlusion rt %08X ds %08X\n", cap_.i++, s.rt.data, s.zs.data);
+    }
     float rect_w = float(rect.right - rect.left);
     float rect_h = float(rect.bottom - rect.top);
     // kAoHlsl's proj, zp, vp, opt and fog; each pass sets its blur step in opt.zw
@@ -2189,6 +2213,10 @@ void VulkanBackend::FilterShadows(const State& s, const float p[kShadowFilterPar
     RECT rect = ScaledViewportRect(v, *rt);
     if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
     if (!EnsureSoftShadowTargets(rt->w, rt->h)) return;
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u soft shadows rt %08X ds %08X\n", cap_.i++, s.rt.data, s.zs.data);
+    }
     float rect_w = float(rect.right - rect.left);
     float rect_h = float(rect.bottom - rect.top);
     float copy_size = float(kSoftSmallSize * soft_scale_);
@@ -2702,7 +2730,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
     uint64_t h = Hash(&k, sizeof(k));
     auto it = pipelines_.find(h);
     if (it != pipelines_.end()) return it->second;
-    bool async = async_ && !wait;
+    bool async = async_ && !cap_.file && !wait;
     if (async && building_.count(h)) {
         skipped_frame_ = true;
         return VK_NULL_HANDLE;
@@ -2805,11 +2833,10 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob
 }
 
 void VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k,
-                                    const DrawTextures& stages, GuestSize size, Bindings& b) {
+                                    const DrawTextures& stages, GuestSize size, DrawConstants& c, Bindings& b) {
     constexpr size_t kBank = sizeof(s.vsc);
     Alloc vc = Upload(kBank, ubo_align_);
     std::memcpy(vc.cpu, s.vsc.data(), kBank);
-    DrawConstants c{};
     FillSurfaceConstants(s, size, c);
     FillCombinerConstants(s, c);
     FillHdrConstants(k, bound_rt_ && bound_rt_->hdr, c);
@@ -2822,6 +2849,20 @@ void VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const
     std::memcpy(dc.cpu, &c, sizeof(c));
     b.cb[0] = {vc.buffer, vc.offset, kBank};
     b.cb[1] = {dc.buffer, dc.offset, sizeof(c)};
+}
+
+void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) {
+    for (int i = 0; i < int(kStages); i++) {
+        VkImageView view = stages.view[i];
+        TextureDesc d;
+        if (!s.textures[size_t(i)] || !Describe(s.textures[size_t(i)], d)) continue;
+        bool tg = targets_.count(TargetKey(d.data, Format(d.format).depth));
+        fprintf(cap_.file, " | t%d %08X fmt %X %ux%u%s%s", i, d.data, d.format, d.width, d.height, tg ? " target" : "",
+                view ? "" : " unbound");
+        if (view && !tg && stages.info[i].kind == kTex2D && cap_.seen.insert(d.data).second) {
+            cap_tex_.push_back({d.data, d.width, d.height});
+        }
+    }
 }
 
 // the console's built in border colours where one matches, else one of its own while the device has room
@@ -2966,6 +3007,7 @@ void VulkanBackend::DrawGeometry(const Assembled& a) {
 }
 
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    if (cap_.file) CapStep(s.rt);
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
     // a versus level's first frame draws everything once: past the ring every upload would be a buffer of its own
@@ -2996,8 +3038,15 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // constants, texture views and samplers, then the draw in its targets' instance
     GuestSize size;
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
+    DrawConstants c{};
     Bindings b{};
-    UploadConstants(s, sh, k, stages, size, b);
+    UploadConstants(s, sh, k, stages, size, c, b);
+    if (cap_.file) {
+        WriteDrawLine(cap_, s, {prim, count, bound_ds_ ? s.zs.data : 0}, k, c);
+        CaptureTextures(s, stages);
+        EndDrawLine(cap_, s, a, {prim, count, 0}, sh.prog, c);
+        CaptureShaders(cap_, s, a, sh, pk);
+    }
     SetTextureViewsAndSamplers(s, a, stages, b);
     BeginRendering(bound_rt_ ? &bound_rt_->img : nullptr, bound_ds_ ? &bound_ds_->img : nullptr);
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3045,6 +3094,11 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, const ClearArgs& c, s
 
 void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color,
                           float z, uint32_t stencil) {
+    if (cap_.file) {
+        CapStep(s.rt);
+        fprintf(cap_.file, "%04u clear rt %08X ds %08X flags %X color %08X z %.3f\n", cap_.i++, s.rt.data, s.zs.data,
+                flags, color, z);
+    }
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     std::vector<RECT> rs;
@@ -3131,6 +3185,11 @@ void VulkanBackend::CopyByRegion(const Target& src_t, Image& src, Target& dst_t,
 void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects,
                          uint32_t dst_points) {
     Target* src_t = FindTarget(src, false);
+    if (cap_.file) {
+        const char* from = "memory";
+        if (src_t) from = src_t->drawn ? "target" : "idle target";
+        fprintf(cap_.file, "%04u copy %08X %s to %08X\n", cap_.i++, src.data, from, dst.data);
+    }
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
         if (CopySurfaceMemory(src, dst, count, src_rects, dst_points)) {
@@ -3150,6 +3209,11 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
         return;
     }
     CopyByRegion(*src_t, *src_img, *dst_t, l);
+    if (cap_.file) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_copy_%08X", cap_.i, dst_t->data);
+        CapSave(*dst_t, name);
+    }
 }
 
 // the output the window's display has: a factory made before Windows HDR was switched no longer tells
@@ -3440,6 +3504,11 @@ void VulkanBackend::CountFps() {
 }
 
 void VulkanBackend::Present(const Surface& front, bool pillarbox) {
+    if (cap_.file) {
+        FinishCapture(front);
+    } else if (g_capture.exchange(false)) {
+        StartCapture(cap_);
+    }
     DetectHdr();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
@@ -3669,6 +3738,54 @@ void VulkanBackend::RecordLate(uint32_t data) {
     if (l.value[slot] > Completed()) return;
     Image* src = PrepareCopySource(t, l.down);
     if (src) RecordLateCopy(l, slot, *src);
+}
+
+void VulkanBackend::FinishCapture(const Surface& front) {
+    CapStep(Surface{});
+    if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
+    for (const CapTex& t : cap_tex_) {
+        auto it = textures_.find(t.data);
+        if (it == textures_.end()) continue;
+        Tex& drawn = it->second.swap ? *it->second.swap : it->second;
+        char name[32];
+        snprintf(name, sizeof(name), "tex_%08X", t.data);
+        CapSave(drawn.img, t.w, t.h, 1, name);
+    }
+    fclose(cap_.file);
+    cap_.file = nullptr;
+    cap_tex_.clear();
+    LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
+}
+
+// the frame moves to another target: save the one it leaves
+void VulkanBackend::CapStep(const Surface& rt) {
+    uint32_t d = rt.header ? mem::VirtualFromPhysical(rt.data) : 0;
+    if (d == cap_.rt) return;
+    auto it = targets_.find(TargetKey(cap_.rt, false));
+    if (cap_.rt && it != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X", cap_.i, cap_.rt);
+        CapSave(it->second, name);
+    }
+    auto z = targets_.find(TargetKey(cap_.rt, true));
+    if (cap_.rt && z != targets_.end()) {
+        char name[32];
+        snprintf(name, sizeof(name), "%04u_%08X_z", cap_.i, cap_.rt);
+        CapSave(z->second, name);
+    }
+    cap_.rt = d;
+}
+
+void VulkanBackend::CapSave(Target& t, const char* name) {
+    if (Image* r = ReadableImage(t)) CapSave(*r, t.gw, t.gh, t.hdr ? kHeadroom : 1, name);
+}
+
+// src shrunk to w x h, colour times mul, as name.bmp
+void VulkanBackend::CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name) {
+    Image down;
+    std::vector<uint8_t> px;
+    if (Shrink(src, down, w, h, {.mul = mul}) && ReadBack(down, w, h, px)) WriteBmp(cap_, name, px, w, h);
+    Retire(down);
 }
 
 // the game's ramp is Shadow Calibration's, brightness and contrast apply after it
