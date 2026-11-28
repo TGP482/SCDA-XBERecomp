@@ -149,6 +149,17 @@ struct StageInfo {
     float wide[4] = {};  // host texels per console texel of a target read into a smaller one, 0 otherwise
 };
 
+// the Vulkan renderer's profiles: DXC makes SPIR-V of them, with b registers at bindings from 0, t registers from
+// kSpirvTextureBinding and s registers from kSpirvSamplerBinding
+inline constexpr const char* kSpirvPrefix = "spirv:";
+inline constexpr const char* kSpirvVs = "spirv:vs_6_0";
+inline constexpr const char* kSpirvPs = "spirv:ps_6_0";
+constexpr uint32_t kSpirvTextureBinding = 4;
+constexpr uint32_t kSpirvSamplerBinding = 8;
+// profile without kSpirvPrefix; null with the compiler's errors when it fails
+Microsoft::WRL::ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry,
+                                              const std::string& profile, std::string& errors);
+
 // shaders by source hash: Register keeps the source, EnsureCode finds the bytecode on disk or compiles it; with
 // compile false it only looks, and sets pending where the compiler is needed
 class ShaderStore {
@@ -267,6 +278,7 @@ constexpr float kTapsSlack = 1e-3f;
 // the renderers; CreateBackend makes the one the settings name
 std::unique_ptr<Backend> CreateD3D11Backend();
 std::unique_ptr<Backend> CreateD3D12Backend();
+std::unique_ptr<Backend> CreateVulkanBackend();
 
 // HDR10 output
 bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);

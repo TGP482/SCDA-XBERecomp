@@ -35,12 +35,20 @@ constexpr uint64_t kSourceCheck = 0x5CDA0002C0FFEE11ull;  // seed of the second 
 ComPtr<ID3DBlob> CompileHlsl(const std::string& src, const std::string& entry, const std::string& profile,
                              uint64_t hash) {
     ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> err;
-    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
-    if (FAILED(hr)) {
-        LOGE("shaders: %s compile failed: %s", profile.c_str(),
-             err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+    std::string errors;
+    if (profile.starts_with(kSpirvPrefix)) {
+        code = CompileSpirv(src, entry, profile.substr(std::strlen(kSpirvPrefix)), errors);
+    } else {
+        ComPtr<ID3DBlob> err;
+        HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
+                                D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
+        if (FAILED(hr)) {
+            code = nullptr;
+            errors = err ? static_cast<const char*>(err->GetBufferPointer()) : "?";
+        }
+    }
+    if (!code) {
+        LOGE("shaders: %s compile failed: %s", profile.c_str(), errors.c_str());
         LOGE("%s", src.c_str());
         return nullptr;
     }
@@ -673,8 +681,12 @@ std::array<float, 9> ColourBlindMatrix(uint32_t mode) {
     return m;
 }
 
-std::unique_ptr<Backend> CreateBackend(uint32_t direct3d) {
-    return direct3d == 11 ? CreateD3D11Backend() : CreateD3D12Backend();
+std::unique_ptr<Backend> CreateBackend(app::Renderer renderer) {
+    switch (renderer) {
+        case app::Renderer::D3D11: return CreateD3D11Backend();
+        case app::Renderer::Vulkan: return CreateVulkanBackend();
+        default: return CreateD3D12Backend();
+    }
 }
 
 uint32_t CmpFunc(uint32_t v) {

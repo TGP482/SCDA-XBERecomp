@@ -104,8 +104,8 @@ uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<st
 
 class Threaded final : public Backend {
 public:
-    Threaded(std::unique_ptr<Backend> inner, uint32_t direct3d)
-        : inner_(std::move(inner)), direct3d_(direct3d), ranges_(StateRanges()) {
+    Threaded(std::unique_ptr<Backend> inner, app::Renderer renderer)
+        : inner_(std::move(inner)), renderer_(renderer), ranges_(StateRanges()) {
         ring_ = mem::AllocSystem(kHeaderRing, 64);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
@@ -194,7 +194,7 @@ public:
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
         last_present_ = id;
-        if (app::Get().direct3d != direct3d_) SwapRenderer();
+        if (app::Get().renderer != renderer_) SwapRenderer();
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -284,22 +284,22 @@ private:
     // on the title's thread with the render thread idle: the title's own calls to inner_ (DeliverLate, WaitGpuFrame)
     // are on this thread too
     void SwapRenderer() {
-        uint32_t want = app::Get().direct3d;
-        uint32_t was = direct3d_;
+        app::Renderer want = app::Get().renderer;
+        app::Renderer was = renderer_;
         Wait(Submit(), WaitFor::Flush, nullptr);
-        LOGR("Renderer: Direct3D %u to %u", was, want);
+        LOGR("Renderer: %s to %s", app::RendererName(was), app::RendererName(want));
         inner_.reset();
         inner_ = CreateBackend(want);
         if (!inner_->Init(width_, height_)) {
-            LOGE("Renderer: Direct3D %u could not be started, back to %u", want, was);
+            LOGE("Renderer: %s could not be started, back to %s", app::RendererName(want), app::RendererName(was));
             inner_.reset();
             inner_ = CreateBackend(was);
-            if (!inner_->Init(width_, height_)) LOGE("Renderer: Direct3D %u could not be started again", was);
+            if (!inner_->Init(width_, height_)) LOGE("Renderer: %s could not be started again", app::RendererName(was));
             want = was;
-            app::Get().direct3d = was;
+            app::Get().renderer = was;
             app::Save();
         }
-        direct3d_ = want;
+        renderer_ = want;
         if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
         // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
         written_.clear();
@@ -524,7 +524,7 @@ private:
     }
 
     std::unique_ptr<Backend> inner_;
-    uint32_t direct3d_;
+    app::Renderer renderer_;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
     std::vector<Range> ranges_;
@@ -567,8 +567,8 @@ private:
 
 }  // namespace
 
-std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, uint32_t direct3d) {
-    return std::make_unique<Threaded>(std::move(inner), direct3d);
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer) {
+    return std::make_unique<Threaded>(std::move(inner), renderer);
 }
 
 }  // namespace gpu

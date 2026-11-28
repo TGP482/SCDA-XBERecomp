@@ -29,7 +29,15 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STACK_PROTECTOR OFF CACHE BOOL "" FORCE)
 set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(opus GIT_REPOSITORY https://github.com/xiph/opus.git GIT_TAG v1.5.2 GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 opus)
+# the Vulkan renderer loads vulkan-1.dll at run time: the headers alone
+FetchContent_Declare(vulkan_headers GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git GIT_TAG v1.4.304
+    GIT_SHALLOW TRUE)
+# DXC as Microsoft releases it: DXIL for FSR and SPIR-V for Vulkan, which the Windows SDK's build leaves out
+FetchContent_Declare(dxc
+    URL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip
+    URL_HASH SHA256=9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 opus vulkan_headers dxc)
 
 file(GLOB RECOMP_CONFIGS CONFIGURE_DEPENDS config/*.toml)
 
@@ -64,7 +72,8 @@ set(IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 
 # AMD FSR 3, built from the open source AMD FSR SDK in third_party/fidelityfx with the glue in src/gpu/fsr; its
 # shaders go to the FSR folder beside the exe, compiled when first used
@@ -90,19 +99,9 @@ foreach(file ${FSR_SHADERS})
 endforeach()
 configure_file(${FFX_DIR}/license.txt ${CMAKE_BINARY_DIR}/FSR/license.txt COPYONLY)
 
-# FSR's shader compiler, dxcompiler.dll and dxil.dll: the newest Windows SDK's unless SCDA_DXC_DIR says
+# the shader compiler for FSR and Vulkan, dxcompiler.dll and dxil.dll: the release's unless SCDA_DXC_DIR says
 if(NOT SCDA_DXC_DIR)
-    file(GLOB SCDA_DXC_DIRS "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64")
-    list(SORT SCDA_DXC_DIRS COMPARE NATURAL ORDER DESCENDING)
-    foreach(dir ${SCDA_DXC_DIRS})
-        if(EXISTS ${dir}/dxcompiler.dll AND EXISTS ${dir}/dxil.dll)
-            set(SCDA_DXC_DIR ${dir})
-            break()
-        endif()
-    endforeach()
-endif()
-if(NOT SCDA_DXC_DIR)
-    message(WARNING "dxcompiler.dll and dxil.dll not found, set SCDA_DXC_DIR to the folder holding them")
+    set(SCDA_DXC_DIR ${dxc_SOURCE_DIR}/bin/x64)
 endif()
 
 file(GLOB HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
@@ -162,8 +161,8 @@ function(scda_image target xbe config partitions game_dir)
     target_include_directories(${target} PRIVATE src ${GEN})
     target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
     target_compile_options(${target} PRIVATE -fno-strict-aliasing)
-    target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus $<LINK_ONLY:SDL3::SDL3-static> $<LINK_ONLY:opus> d3d11 d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
+    target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> $<LINK_ONLY:opus> d3d11 d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
     target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp fidelityfx)
     if(SCDA_DXC_DIR)
         add_custom_command(TARGET ${target} POST_BUILD

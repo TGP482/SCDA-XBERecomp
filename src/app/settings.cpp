@@ -27,6 +27,18 @@ namespace app {
 namespace {
 
 const char* kModes[] = {"fullscreen", "windowed", "borderless"};
+// by Renderer
+const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};
+
+// scda.toml before the renderer key had direct3d = 11 or 12
+Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
+    std::string name = t["renderer"].value_or(std::string());
+    for (uint32_t i = 0; i < std::size(kRenderers); i++) {
+        if (name == kRenderers[i]) return Renderer(i);
+    }
+    if (auto old = t["direct3d"].value<int64_t>()) return *old == 11 ? Renderer::D3D11 : Renderer::D3D12;
+    return fallback;
+}
 
 // "keyboard", "controllerN", both joined by '+', or "none"
 std::string PortName(const Port& p) {
@@ -99,7 +111,7 @@ void Load() {
     s.colour_blind = std::min(t["colour_blind"].value_or(s.colour_blind), 3u);
     s.vsync = t["vsync"].value_or(s.vsync);
     s.hdr_output = t["hdr_output"].value_or(s.hdr_output);
-    s.direct3d = t["direct3d"].value_or(s.direct3d) == 11 ? 11u : 12u;
+    s.renderer = ParseRenderer(t, s.renderer);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.msaa = t["msaa"].value_or(s.msaa);
     s.taa = t["taa"].value_or(s.taa);
@@ -192,7 +204,7 @@ toml::table Table() {
                   {"colour_blind", int64_t(s.colour_blind)},
                   {"vsync", s.vsync},
                   {"hdr_output", s.hdr_output},
-                  {"direct3d", int64_t(s.direct3d)},
+                  {"renderer", kRenderers[uint32_t(s.renderer)]},
                   {"anisotropic_filtering", int64_t(s.aniso)},
                   {"msaa", int64_t(s.msaa)},
                   {"taa", s.taa},

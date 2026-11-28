@@ -252,17 +252,17 @@ HLE_STDCALL(Direct3D_CreateDevice, 6) {
         g_depth = NewSurface(w, h, zf, zf == 0x30 || zf == 0x31 ? 2 : 4);  // 0x30 LIN_D16, 0x31 LIN_F16
     }
     if (!g_backend) {
-        uint32_t direct3d = app::Get().direct3d;
+        app::Renderer renderer = app::Get().renderer;
         // the threaded backend keeps the size for a renderer swapped in later
-        g_backend = gpu::CreateThreadedBackend(gpu::CreateBackend(direct3d), direct3d);
+        g_backend = gpu::CreateThreadedBackend(gpu::CreateBackend(renderer), renderer);
         if (!g_backend->Init(w, h)) {
             LOGE("d3d: renderer init failed");
             // no owner window, as this runs on the title's thread and the window may already be fullscreen over the box
             wchar_t text[160];
             std::swprintf(text, std::size(text),
-                          L"Direct3D %u could not be started. "
+                          L"%hs could not be started. "
                           L"Make sure your graphics card supports it and its driver is up to date.",
-                          direct3d);
+                          app::RendererName(renderer));
             MessageBoxW(nullptr, text, L"Splinter Cell: Double Agent", MB_ICONERROR | MB_TOPMOST);
             Shutdown(1);
         }

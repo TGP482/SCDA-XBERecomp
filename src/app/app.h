@@ -22,6 +22,13 @@ inline constexpr uint32_t kVersusMaxFps = 240;
 
 enum class DisplayMode : uint32_t { Fullscreen, Windowed, Borderless };
 
+// what draws the frame
+enum class Renderer : uint32_t { D3D11, D3D12, Vulkan };
+inline const char* RendererName(Renderer r) {
+    if (r == Renderer::D3D11) return "Direct3D 11";
+    return r == Renderer::Vulkan ? "Vulkan" : "Direct3D 12";
+}
+
 // what a player's controller port has plugged in: the keyboard and mouse, a controller, or both
 struct Port {
     bool keyboard = false;
@@ -45,7 +52,7 @@ struct Settings {
     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
-    uint32_t direct3d = 12;          // the renderer, 11 or 12
+    Renderer renderer = Renderer::D3D12;
     uint32_t aniso = 0;              // 0 as the game asks
     uint32_t msaa = 0;               // samples a pixel of the scene, 0 off
     bool taa = false;                // temporal anti aliasing in place of MSAA, over the view before its post effects

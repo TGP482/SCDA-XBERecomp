@@ -5,6 +5,10 @@
 
 #include "gpu/state.h"
 
+namespace app {
+enum class Renderer : uint32_t;
+}
+
 namespace gpu {
 
 // D3DCLEAR flags as the XDK defines them
@@ -75,11 +79,10 @@ private:
     uint32_t fence_ = 0;
 };
 
-// direct3d: 11 or 12
-std::unique_ptr<Backend> CreateBackend(uint32_t direct3d);
+std::unique_ptr<Backend> CreateBackend(app::Renderer renderer);
 // the same backend driven from a thread of its own: calls return once recorded
-// it swaps in the renderer the settings name after the present that finds them changed; direct3d: inner's
-std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, uint32_t direct3d);
+// it swaps in the renderer the settings name after the present that finds them changed; renderer: inner's
+std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer);
 
 // the pipeline library to disk now: before a quick reboot starts the next process, and at quit
 void SavePipelineCache();
