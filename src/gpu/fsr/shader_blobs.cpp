@@ -1,5 +1,5 @@
 // FSR's compute shaders, compiled from AMD's HLSL in FSR\shaders beside the exe the first time a context wants
-// one, as AMD's own build compiles them; the DXIL is kept in shadercache\fsr.bin
+// one, as AMD's own build compiles them; the DXIL, or on Vulkan the SPIR-V, is kept in shadercache\fsr.bin
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // each effect's blob header before its private one, which leans on it
@@ -34,6 +35,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "gpu/fsr.h"
 #include "gpu/shaders.h"
 
 namespace {
@@ -72,7 +74,7 @@ struct Bindings {
 
 // kept to the exit: pipelines are made from it
 struct Blob {
-    std::vector<uint8_t> dxil;
+    std::vector<uint8_t> code;
     Bindings cbvs;
     Bindings srv_textures;
     Bindings uav_textures;
@@ -83,7 +85,7 @@ struct Blob {
     FfxShaderBlob ffx = {};
 };
 
-// shadercache\fsr.bin: a key and a size before each shader's DXIL
+// shadercache\fsr.bin: a key and a size before each shader's code
 struct Record {
     uint64_t key;
     uint32_t size;
@@ -130,19 +132,19 @@ void Open(Store& s) {
     std::ifstream in(CacheFile(), std::ios::binary);
     Record r;
     while (in.read(reinterpret_cast<char*>(&r), sizeof(r))) {
-        std::vector<uint8_t> dxil(r.size);
-        if (!in.read(reinterpret_cast<char*>(dxil.data()), r.size)) break;
-        s.cached[r.key] = std::move(dxil);
+        std::vector<uint8_t> code(r.size);
+        if (!in.read(reinterpret_cast<char*>(code.data()), r.size)) break;
+        s.cached[r.key] = std::move(code);
     }
 }
 
-void Save(uint64_t key, const std::vector<uint8_t>& dxil) {
+void Save(uint64_t key, const std::vector<uint8_t>& code) {
     std::error_code ec;
     std::filesystem::create_directories(CacheFile().parent_path(), ec);
     std::ofstream out(CacheFile(), std::ios::binary | std::ios::app);
-    Record r{key, uint32_t(dxil.size())};
+    Record r{key, uint32_t(code.size())};
     out.write(reinterpret_cast<const char*>(&r), sizeof(r));
-    out.write(reinterpret_cast<const char*>(dxil.data()), std::streamsize(dxil.size()));
+    out.write(reinterpret_cast<const char*>(code.data()), std::streamsize(code.size()));
 }
 
 DxcCreateInstanceProc Dxc() {
@@ -171,16 +173,24 @@ std::vector<std::wstring> Arguments(const Pass& p) {
         p.half ? L"-DFFX_HALF=1" : L"-DFFX_HALF=0",
     };
     if (p.half) args.push_back(L"-enable-16bit-types");
+    // SPIR-V has no wave size attribute: AMD's Vulkan drivers run compute at 64 lanes unless asked otherwise
+    const wchar_t* wave64 = fsr::OnVulkan() ? L"-DFFX_PREFER_WAVE64=" : L"-DFFX_PREFER_WAVE64=[WaveSize(64)]";
     if (p.wave64) {
-        args.insert(args.end(), {L"-DFFX_PREFER_WAVE64=[WaveSize(64)]", L"-DFFX_HLSL_SM=66", L"-T", L"cs_6_6"});
+        args.insert(args.end(), {wave64, L"-DFFX_HLSL_SM=66", L"-T", L"cs_6_6"});
     } else {
         args.insert(args.end(), {L"-DFFX_HLSL_SM=62", L"-T", L"cs_6_2"});
+    }
+    if (fsr::OnVulkan()) {
+        // each register kind's bindings apart, the samplers where the Vulkan backend puts its own (320 on)
+        args.insert(args.end(), {L"-spirv", L"-fspv-target-env=vulkan1.3", L"-fvk-use-dx-layout", L"-fvk-b-shift",
+                                 L"0", L"0", L"-fvk-t-shift", L"32", L"0", L"-fvk-u-shift", L"64", L"0",
+                                 L"-fvk-s-shift", L"320", L"0"});
     }
     for (const std::wstring& d : p.defines) args.push_back(L"-D" + d);
     return args;
 }
 
-bool Compile(const Pass& p, const std::vector<std::wstring>& args, std::vector<uint8_t>& dxil) {
+bool Compile(const Pass& p, const std::vector<std::wstring>& args, std::vector<uint8_t>& code) {
     ComPtr<IDxcCompiler3> compiler;
     ComPtr<IDxcIncludeHandler> includes;
     ComPtr<IDxcBlobEncoding> source;
@@ -210,7 +220,7 @@ bool Compile(const Pass& p, const std::vector<std::wstring>& args, std::vector<u
     ComPtr<IDxcBlob> obj;
     result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&obj), nullptr);
     auto* bytes = static_cast<const uint8_t*>(obj->GetBufferPointer());
-    dxil.assign(bytes, bytes + obj->GetBufferSize());
+    code.assign(bytes, bytes + obj->GetBufferSize());
     return true;
 }
 
@@ -229,9 +239,9 @@ Bindings* BindingsFor(Blob& b, D3D_SHADER_INPUT_TYPE type) {
     }
 }
 
-// the bindings the DXIL's reflection names, then the blob pointing at them
-bool Reflect(Blob& b) {
-    DxcBuffer buf{b.dxil.data(), b.dxil.size(), 0};
+// the bindings the DXIL's reflection names
+bool ListDxilBindings(Blob& b) {
+    DxcBuffer buf{b.code.data(), b.code.size(), 0};
     ComPtr<ID3D12ShaderReflection> r;
     if (!Utils() || FAILED(Utils()->CreateReflection(&buf, IID_PPV_ARGS(&r)))) return false;
     D3D12_SHADER_DESC desc;
@@ -243,9 +253,140 @@ bool Reflect(Blob& b) {
         if (!list) return false;
         list->Add(bind.Name, bind.BindPoint, bind.BindCount, bind.Space);
     }
+    return true;
+}
+
+// SPIR-V's instructions and words the bindings are read from
+constexpr uint32_t kSpirvMagic = 0x07230203;
+constexpr uint32_t kOpName = 5;
+constexpr uint32_t kOpTypeImage = 25;
+constexpr uint32_t kOpTypeSampler = 26;
+constexpr uint32_t kOpTypeArray = 28;
+constexpr uint32_t kOpTypeRuntimeArray = 29;
+constexpr uint32_t kOpTypeStruct = 30;
+constexpr uint32_t kOpTypePointer = 32;
+constexpr uint32_t kOpConstant = 43;
+constexpr uint32_t kOpVariable = 59;
+constexpr uint32_t kOpDecorate = 71;
+constexpr uint32_t kOpMemberDecorate = 72;
+constexpr uint32_t kOpTypeAccelerationStructure = 5341;
+constexpr uint32_t kDecorationNonWritable = 24;
+constexpr uint32_t kDecorationBinding = 33;
+constexpr uint32_t kDecorationDescriptorSet = 34;
+constexpr uint32_t kStorageUniform = 2;
+constexpr uint32_t kStorageBuffer = 12;
+constexpr uint32_t kDimBuffer = 5;
+constexpr uint32_t kImageStorage = 2;  // OpTypeImage's Sampled operand for a storage image
+
+// what the bindings are read from, by result id; a type keeps its opcode, then its operands past its id
+struct SpirvModule {
+    std::unordered_map<uint32_t, std::string> names;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> types;
+    std::unordered_map<uint32_t, uint32_t> constants;
+    std::unordered_map<uint32_t, uint32_t> bindings;
+    std::unordered_map<uint32_t, uint32_t> sets;
+    std::unordered_set<uint32_t> read_only;  // structs of buffers with their members NonWritable
+    std::vector<std::pair<uint32_t, uint32_t>> variables;  // id and pointer type
+};
+
+void ReadInstruction(SpirvModule& m, uint32_t op, const uint32_t* a, uint32_t n) {
+    bool type = op == kOpTypeImage || op == kOpTypeSampler || op == kOpTypeArray || op == kOpTypeRuntimeArray ||
+                op == kOpTypeStruct || op == kOpTypePointer || op == kOpTypeAccelerationStructure;
+    if (type && n >= 1) {
+        std::vector<uint32_t>& t = m.types[a[0]];
+        t.assign(a + 1, a + n);
+        t.insert(t.begin(), op);
+    }
+    if (op == kOpName && n >= 2) m.names[a[0]] = reinterpret_cast<const char*>(a + 1);
+    if (op == kOpConstant && n >= 3) m.constants[a[1]] = a[2];
+    if (op == kOpVariable && n >= 3) m.variables.emplace_back(a[1], a[0]);
+    if (op == kOpDecorate && n >= 3 && a[1] == kDecorationBinding) m.bindings[a[0]] = a[2];
+    if (op == kOpDecorate && n >= 3 && a[1] == kDecorationDescriptorSet) m.sets[a[0]] = a[2];
+    if (op == kOpMemberDecorate && n >= 3 && a[2] == kDecorationNonWritable) m.read_only.insert(a[0]);
+}
+
+bool ParseSpirv(const std::vector<uint8_t>& code, SpirvModule& m) {
+    if (code.size() < 20 || code.size() % 4) return false;
+    std::vector<uint32_t> w(code.size() / 4);
+    std::memcpy(w.data(), code.data(), code.size());
+    if (w[0] != kSpirvMagic) return false;
+    for (size_t i = 5; i < w.size();) {
+        uint32_t count = w[i] >> 16;
+        if (!count || i + count > w.size()) return false;
+        ReadInstruction(m, w[i] & 0xFFFF, &w[i + 1], count - 1);
+        i += count;
+    }
+    return true;
+}
+
+// the list a variable's base type belongs in, null for one the backend can't bind
+Bindings* SpirvList(Blob& b, const SpirvModule& m, uint32_t storage, uint32_t base) {
+    auto it = m.types.find(base);
+    if (it == m.types.end()) return nullptr;
+    const std::vector<uint32_t>& t = it->second;
+    switch (t[0]) {
+        case kOpTypeImage:
+            if (t.size() < 7 || t[2] == kDimBuffer) return nullptr;
+            return t[6] == kImageStorage ? &b.uav_textures : &b.srv_textures;
+        case kOpTypeSampler: return &b.samplers;
+        case kOpTypeAccelerationStructure: return &b.accels;
+        case kOpTypeStruct:
+            if (storage == kStorageUniform) return &b.cbvs;
+            if (storage != kStorageBuffer) return nullptr;
+            return m.read_only.count(base) ? &b.srv_buffers : &b.uav_buffers;
+        default: return nullptr;
+    }
+}
+
+// an array of resources down to its element, count times its length; an unsized one counts 0, as Direct3D's
+// reflection has it
+bool ElementOf(const SpirvModule& m, uint32_t& base, uint32_t& count) {
+    for (;;) {
+        auto t = m.types.find(base);
+        if (t == m.types.end()) return false;
+        const std::vector<uint32_t>& type = t->second;
+        if (type[0] == kOpTypeRuntimeArray && type.size() >= 2) {
+            count = 0;
+            base = type[1];
+            continue;
+        }
+        if (type[0] != kOpTypeArray || type.size() < 3) return true;
+        auto length = m.constants.find(type[2]);
+        if (length == m.constants.end()) return false;
+        count *= length->second;
+        base = type[1];
+    }
+}
+
+// the bindings SPIR-V's decorations give, as AMD's shader compiler reflects them
+bool ListSpirvBindings(Blob& b) {
+    SpirvModule m;
+    if (!ParseSpirv(b.code, m)) return false;
+    for (auto [id, pointer] : m.variables) {
+        auto binding = m.bindings.find(id);
+        auto ptr = m.types.find(pointer);
+        if (binding == m.bindings.end()) continue;
+        if (ptr == m.types.end() || ptr->second.size() < 3) return false;
+        uint32_t storage = ptr->second[1];
+        uint32_t base = ptr->second[2];
+        uint32_t count = 1;
+        if (!ElementOf(m, base, count)) return false;
+        Bindings* list = SpirvList(b, m, storage, base);
+        auto set = m.sets.find(id);
+        auto name = m.names.find(id);
+        if (!list || name == m.names.end()) return false;
+        list->Add(name->second.c_str(), binding->second, count, set == m.sets.end() ? 0 : set->second);
+    }
+    return true;
+}
+
+// the bindings the compiled code names, then the blob pointing at them
+bool Reflect(Blob& b) {
+    bool listed = fsr::OnVulkan() ? ListSpirvBindings(b) : ListDxilBindings(b);
+    if (!listed) return false;
     FfxShaderBlob& f = b.ffx;
-    f.data = b.dxil.data();
-    f.size = uint32_t(b.dxil.size());
+    f.data = b.code.data();
+    f.size = uint32_t(b.code.size());
     f.entryName = "CS";
     f.cbvCount = b.cbvs.Finish();
     f.srvTextureCount = b.srv_textures.Finish();
@@ -291,6 +432,7 @@ uint64_t KeyOf(const Pass& p, uint64_t sources) {
     for (const std::wstring& d : p.defines) text += L"|" + d;
     text += p.wave64 ? L"|wave64" : L"|wave32";
     text += p.half ? L"|half" : L"|full";
+    if (fsr::OnVulkan()) text += L"|spirv";
     return gpu::Hash(text.data(), text.size() * sizeof(wchar_t), sources);
 }
 
@@ -308,14 +450,14 @@ FfxErrorCode Get(const Pass& p, FfxShaderBlob* out) {
     }
     auto blob = std::make_unique<Blob>();
     auto cached = s.cached.find(key);
-    if (cached != s.cached.end()) blob->dxil = std::move(cached->second);
-    if (blob->dxil.empty() || !Reflect(*blob)) {
+    if (cached != s.cached.end()) blob->code = std::move(cached->second);
+    if (blob->code.empty() || !Reflect(*blob)) {
         *blob = Blob{};
         auto start = std::chrono::steady_clock::now();
-        if (!Compile(p, args, blob->dxil) || !Reflect(*blob)) return FFX_ERROR_BACKEND_API_ERROR;
+        if (!Compile(p, args, blob->code) || !Reflect(*blob)) return FFX_ERROR_BACKEND_API_ERROR;
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         LOGR("FSR: built %ls in %lld ms", p.file, static_cast<long long>(ms.count()));
-        Save(key, blob->dxil);
+        Save(key, blob->code);
     }
     *out = blob->ffx;
     s.blobs[key] = std::move(blob);
