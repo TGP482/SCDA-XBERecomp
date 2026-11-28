@@ -216,6 +216,7 @@ public:
     }
 
     void SetGamma(const uint8_t* ramp) override {
+        ramp_.assign(ramp, ramp + 768);
         Cmd c{Op::Gamma};
         c.data = Put(ramp, 768);
         cur_->cmds.push_back(c);
@@ -299,6 +300,7 @@ private:
             app::Save();
         }
         direct3d_ = want;
+        if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
         // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
         written_.clear();
     }
@@ -534,6 +536,7 @@ private:
         uint8_t bytes[kHeaderBytes];
     };
     std::unordered_map<uint32_t, HeaderCopy> headers_;
+    std::vector<uint8_t> ramp_;  // the game's last gamma ramp, given again to a swapped in renderer
     // the last few lookups, in front of the maps (their elements stay put)
     template <typename T>
     struct Recent {

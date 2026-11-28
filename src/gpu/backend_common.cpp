@@ -687,19 +687,26 @@ uint32_t CmpFunc(uint32_t v) {
 // and clipping both ends. Here, black and white stay fixed: contrast uses an S-curve
 // around mid-gray (slope 0.5–2), while brightness adjusts gamma from 2 to 0.5.
 // Both match Unreal's ramp at quarter gray.
-bool FillGammaRamp(uint32_t brightness, uint32_t contrast, uint8_t* bgra) {
+// game is the game's own ramp (Shadow Calibration) or null; brightness and contrast apply after it.
+bool FillGammaRamp(uint32_t brightness, uint32_t contrast, const uint8_t* game, uint8_t* bgra) {
+    constexpr int kGameChannel[3] = {512, 256, 0};  // blue, green, red in the game's ramp
     float k = std::exp2((float(contrast) - 50.0f) / 50.0f);
     float g = std::exp2((50.0f - float(brightness)) / 50.0f);
-    bool identity = true;
+    uint8_t curve[256];
     for (int i = 0; i < 256; i++) {
         float x = i / 255.0f;
         float y = x < 0.5f ? 0.5f * std::pow(2.0f * x, k) : 1.0f - 0.5f * std::pow(2.0f - 2.0f * x, k);
         float v = std::pow(y, g);
-        uint8_t o = uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+        curve[i] = uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    }
+    bool identity = true;
+    for (int i = 0; i < 256; i++) {
         uint8_t* p = bgra + i * 4;
-        p[0] = p[1] = p[2] = o;
+        for (int c = 0; c < 3; c++) {
+            p[c] = curve[game ? game[kGameChannel[c] + i] : i];
+            identity &= p[c] == i;
+        }
         p[3] = 255;
-        identity &= o == i;
     }
     return !identity;
 }

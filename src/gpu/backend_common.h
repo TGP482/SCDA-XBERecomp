@@ -284,7 +284,7 @@ uint32_t SimpleState(const State& s, uint32_t method);
 TexKind TextureKind(const TextureDesc& d);
 void UpdateNormCube(bool& norm, const TextureDesc& d, const FormatInfo& fi, uint32_t f, const std::vector<uint8_t>& px,
                     uint32_t pitch);
-bool FillGammaRamp(uint32_t brightness, uint32_t contrast, uint8_t* bgra);
+bool FillGammaRamp(uint32_t brightness, uint32_t contrast, const uint8_t* game, uint8_t* bgra);
 std::array<float, 9> ColourBlindMatrix(uint32_t mode);
 const ToneMapPreset& CurrentToneMap(bool tone);
 

@@ -513,7 +513,8 @@ private:
 
     ComPtr<ID3D11Texture2D> lut_;
     ComPtr<ID3D11ShaderResourceView> lut_srv_;
-    uint32_t ramp_set_ = ~0u;  // brightness << 8 | contrast the lookup holds
+    uint32_t ramp_set_ = ~0u;  // brightness << 8 | contrast the lookup holds, ~0u rebuilds it
+    std::vector<uint8_t> game_ramp_;  // red, green, blue, 256 each; empty until the game sets one
     bool gamma_ = false;
 
     // surfaces locked without a wait: copies in flight, polled at present; the newest finished one waits in px for
@@ -2172,7 +2173,8 @@ void D3D11Backend::UploadGammaRamp(uint32_t brightness, uint32_t contrast) {
     constexpr uint32_t kRampBytes = 256 * 4;  // one BGRA texel per ramp entry
     ramp_set_ = brightness << 8 | contrast;
     uint8_t ramp[kRampBytes];
-    gamma_ = FillGammaRamp(brightness, contrast, ramp);
+    const uint8_t* game = game_ramp_.empty() ? nullptr : game_ramp_.data();
+    gamma_ = FillGammaRamp(brightness, contrast, game, ramp);
     ctx_->UpdateSubresource(lut_.Get(), 0, nullptr, ramp, kRampBytes, 0);
 }
 
@@ -2544,8 +2546,11 @@ void D3D11Backend::CapSave(ID3D11ShaderResourceView* srv, uint32_t w, uint32_t h
     if (down && ReadBack(down.Get(), w, h, px)) WriteBmp(cap_, name, px, w, h);
 }
 
-// the game's ramp is Shadow Calibration's, which can only brighten, the brightness and contrast settings replace it
-void D3D11Backend::SetGamma(const uint8_t*) {}
+// the game's ramp is Shadow Calibration's, brightness and contrast apply after it
+void D3D11Backend::SetGamma(const uint8_t* ramp) {
+    game_ramp_.assign(ramp, ramp + 768);
+    ramp_set_ = ~0u;
+}
 
 }  // namespace
 

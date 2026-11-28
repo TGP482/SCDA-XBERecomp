@@ -710,7 +710,8 @@ private:
     std::vector<CapTex> cap_tex_;
     ComPtr<ID3D12Resource> lut_;
     D3D12_RESOURCE_STATES lut_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-    uint32_t ramp_set_ = ~0u;  // brightness << 8 | contrast the lookup holds
+    uint32_t ramp_set_ = ~0u;  // brightness << 8 | contrast the lookup holds, ~0u rebuilds it
+    std::vector<uint8_t> game_ramp_;  // red, green, blue, 256 each; empty until the game sets one
     bool gamma_ = false;
     Target* bound_rt_ = nullptr;
     Target* bound_ds_ = nullptr;
@@ -3368,7 +3369,8 @@ void D3D12Backend::UploadGammaRamp(uint32_t brightness, uint32_t contrast) {
     constexpr uint32_t kRampBytes = 256 * 4;  // one BGRA texel per ramp entry
     ramp_set_ = brightness << 8 | contrast;
     Alloc a = Upload(kRampBytes + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-    gamma_ = FillGammaRamp(brightness, contrast, a.cpu);
+    const uint8_t* game = game_ramp_.empty() ? nullptr : game_ramp_.data();
+    gamma_ = FillGammaRamp(brightness, contrast, game, a.cpu);
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dl{lut_.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION sl{a.res, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
@@ -3818,8 +3820,11 @@ void D3D12Backend::CapStep(const Surface& rt) {
     cap_.rt = d;
 }
 
-// the game's ramp is Shadow Calibration's, which can only brighten, the brightness and contrast settings replace it
-void D3D12Backend::SetGamma(const uint8_t*) {}
+// the game's ramp is Shadow Calibration's, brightness and contrast apply after it
+void D3D12Backend::SetGamma(const uint8_t* ramp) {
+    game_ramp_.assign(ramp, ramp + 768);
+    ramp_set_ = ~0u;
+}
 
 }  // namespace
 
