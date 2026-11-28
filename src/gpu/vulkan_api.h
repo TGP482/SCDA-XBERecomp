@@ -108,7 +108,22 @@ namespace gpu {
     X(vkCmdCopyImage)                \
     X(vkCmdCopyBufferToImage)        \
     X(vkCmdCopyImageToBuffer)        \
-    X(vkCmdResolveImage)
+    X(vkCmdResolveImage)             \
+    X(vkQueueSubmit)                 \
+    X(vkQueueWaitIdle)               \
+    X(vkFreeCommandBuffers)          \
+    X(vkResetCommandBuffer)          \
+    X(vkAllocateDescriptorSets)      \
+    X(vkFreeDescriptorSets)          \
+    X(vkUpdateDescriptorSets)        \
+    X(vkCreateRenderPass)            \
+    X(vkDestroyRenderPass)           \
+    X(vkCreateFramebuffer)           \
+    X(vkDestroyFramebuffer)          \
+    X(vkCmdPipelineBarrier)          \
+    X(vkCmdBeginRenderPass)          \
+    X(vkCmdEndRenderPass)            \
+    X(vkCmdBindDescriptorSets)
 
 #define VK_DECLARE_FUNCTION(name) extern PFN_##name name;
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;

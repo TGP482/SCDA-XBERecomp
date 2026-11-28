@@ -3,7 +3,9 @@
 #include <api/include/ffx_api.h>
 #include <api/include/ffx_api_types.h>
 
-#include "gpu/fsr.h"
+#include "gpu/fsr_vulkan.h"
+
+class ffxProvider;
 
 namespace fsr::vulkan {
 
@@ -14,5 +16,10 @@ void* Device();
 ffxApiHeader* Backend();
 // uav: FSR writes it, a storage image
 FfxApiResource Resource(const Image& i, uint32_t state, bool uav);
+uint32_t SurfaceFormat(uint32_t vk_format);
+// the frame generation swap chain's context, made from no swap chain, and its functions
+bool CreateSwapChain(ffxContext& ctx, const VkSwapchainCreateInfoKHR& info, VulkanSwapChain& sc, VkSwapchainKHR& out);
+// the Vulkan swap chain's provider, built under a name of its own (CMakeLists.txt)
+ffxProvider* SwapChainProvider();
 
 }  // namespace fsr::vulkan

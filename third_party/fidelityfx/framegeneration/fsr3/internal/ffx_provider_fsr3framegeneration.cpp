@@ -250,7 +250,9 @@ ffxReturnCode_t ffxProvider_Fsr3FrameGeneration::Configure(ffxContext* context, 
         #elif FFX_BACKEND_XBOX
             FfxABIVersion version = FFX_ABI_VALID; // No override ability on xbox yet
         #else
-            FfxABIVersion version = internal_context->backendInterfaceFi.fpGetSwapchainABI(desc->swapChain);
+            // the Vulkan backend, built beside this one, has no ABI query: its swap chain is this build's own
+            FfxGetSwapchainABIFunc getSwapchainABI = internal_context->backendInterfaceFi.fpGetSwapchainABI;
+            FfxABIVersion version = getSwapchainABI ? getSwapchainABI(desc->swapChain) : FFX_ABI_VALID;
         #endif
             VERIFY(version != FfxABIVersion::FFX_ABI_INVALID && version != FfxABIVersion::FFX_ABI_OLD, FFX_API_RETURN_ERROR_RUNTIME_ERROR);
 

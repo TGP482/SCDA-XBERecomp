@@ -105,9 +105,10 @@ bool CreateSwapChain(IDXGIFactory4* factory, ID3D12CommandQueue* queue, HWND__* 
 // before the caller releases that swap chain
 void DestroySwapChain(IDXGISwapChain4* swap);
 
-// frame generation for the next present through its swap chain
+// frame generation for the next present through its swap chain: Direct3D's IDXGISwapChain4, Vulkan's
+// VkSwapchainKHR
 struct Generation {
-    IDXGISwapChain4* swap = nullptr;
+    void* swap = nullptr;
     uint64_t index = 0;     // counts presents
     bool enabled = false;   // frames generated between this one and the last
     uint32_t frames = 1;    // how many, 1 to kMaxGenerated
@@ -116,9 +117,11 @@ struct Generation {
     uint32_t rect[4] = {};  // the frame's part of the back buffer, x, y, width, height
     uint32_t w = 0;         // the back buffer
     uint32_t h = 0;
-    uint32_t format = 0;  // DXGI_FORMAT
+    uint32_t format = 0;  // DXGI_FORMAT, on Vulkan the VkFormat
     bool hdr = false;
-    ID3D12Resource* hudless = nullptr;  // the back buffer without the HUD, readable by shaders by the present
+    // the back buffer without the HUD, readable by shaders by the present; Vulkan's in SHADER_READ_ONLY_OPTIMAL
+    ID3D12Resource* hudless = nullptr;
+    VkImage_T* hudless_image = nullptr;
 };
 // render thread, once a frame before its present
 void Configure(const Generation& g);

@@ -30,6 +30,7 @@
 #include "gpu/backend_common.h"
 #include "gpu/cas_shader.h"
 #include "gpu/fsr.h"
+#include "gpu/fsr_vulkan.h"
 #include "gpu/pipeline_cache.h"
 #include "gpu/smaa_shader.h"
 #include "gpu/smaa_textures.h"
@@ -534,6 +535,9 @@ struct PipelineParts {
     bool motion = false;  // TAA's drawn motion beside the colour, blend[1] its blend
 };
 
+// an image as FSR takes it
+fsr::Image FsrImage(const Image& i) { return {nullptr, uint32_t(i.format), i.w, i.h, i.image}; }
+
 // the core feature structs, chained; never copied, as they point at each other
 struct CoreFeatures {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -605,6 +609,7 @@ public:
     void ApplyShadows(const State& s) override;
     void SceneBegin(const SceneView& v) override;
     void SceneEnd(const State& s) override;
+    void HudBegin(const State& s) override;
     void WaitGpuFrame(uint64_t n) override;
 
 private:
@@ -625,6 +630,7 @@ private:
     bool PickDevice();
     bool CreateDevice();
     void AskFsrFeatures(CoreFeatures& want);
+    void PlanGenerationQueues(std::vector<uint32_t>& counts);
     void PickDepthFormat();
     bool CreateLayouts();
     void CreatePipelineCache();
@@ -715,8 +721,18 @@ private:
     bool UpscaleScene(const State& s, Target& rt, Target& ds, bool reset);
     bool EnsureUpscaleImages(const Target& rt, const Target& out);
     bool DrawFsrInputs(Target& rt);
-    fsr::Frame FsrFrame(const Target& ds, bool reset, bool reactive) const;
+    fsr::Frame FsrFrame(const Image& color, const Image& depth, bool reset) const;
     void UpscaleDepth(Target& ds, Target& out);
+    // FSR frame generation: its swap chain made or dropped with the setting, then once a frame its inputs, the frame
+    // without the HUD and its configuration before the present
+    bool GenerationWanted() const;
+    void RecreateSwapChain();
+    bool EnsureDepthOne(uint32_t w, uint32_t h);
+    void PrepareGeneration(Target& rt, Target& ds, bool reset);
+    void ConfigureGeneration(bool enabled, uint32_t render_w, uint32_t render_h);
+    bool EnsureHudless();
+    void DrawHudless(Target* t, VkImageView r, bool pillarbox);
+    bool ToneHudless();
 
     // targets
     Target* FindTarget(const Surface& s, bool depth);
@@ -786,13 +802,16 @@ private:
     bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr);
     VkPresentModeKHR PresentMode(bool vsync);
     void DestroySwapImages();
+    bool ReplaceSwapChain(VkSwapchainCreateInfoKHR& ci, VkSwapchainKHR& fresh);
+    void DropSwapChain();
     void UploadGammaRamp(uint32_t brightness, uint32_t contrast);
     bool Acquire(VkSemaphore acquired, uint32_t& index);
     void DrawFrame(Target* t, bool pillarbox, uint32_t index);
     VkImageView PrepareShownFrame(Target* t);
-    void DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb);
+    // ui: the F10 panel over it, which the frame without the HUD leaves out
+    void DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui = true);
     bool EnsureOutTargets();
-    void DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb);
+    void DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui = true);
     void BlitFrame(VkImageView r, bool pillarbox, DXGI_FORMAT rtv);
     void RenderUi();
     void PresentImage(uint32_t index);
@@ -916,6 +935,27 @@ private:
     bool upscaling_ = false;  // FSR: the view is open and drawn at scene_scale_, upscaled into its output
     Image fsr_in_;            // the view's colour in a format FSR reads
     Image upscaled_;          // FSR's output, sharpened into the output's target
+    // frame generation: its swap chain in use, the setting it was made for, the present last configured, the frame's
+    // part of the back buffer; the queues its swap chain takes beside the game's, when the device has them
+    bool generation_swap_ = false;
+    bool generation_wanted_ = false;
+    uint64_t configured_ = ~0ull;
+    uint32_t frame_rect_[4] = {};
+    bool fg_queues_ = false;
+    uint32_t fg_present_index_ = 0;
+    uint32_t fg_acquire_index_ = 0;
+    fsr::VulkanSwapChain fg_;
+    Image depth_one_;  // a multisampled view's depth at its first sample
+    // the view's output as its post effects left it, then a back buffer of it each present
+    struct Hudless {
+        Image frame;
+        DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+        uint64_t kept = ~0ull;
+        bool hdr = false;  // over the HDR headroom, unlike the shown frame
+        Image toned;       // frame tone mapped as the shown one
+        Image out[2];
+        uint64_t used = ~0ull;
+    } hudless_;
     uint32_t shadow_res_ = 0;  // app::Settings::shadow_resolution the targets were made for
     uint32_t msaa_ = 1;        // samples in use
     uint32_t msaa_set_ = 0;    // app::Settings::msaa they came from
@@ -954,6 +994,7 @@ private:
     // pixels; motion, the history pair and the motion the draws wrote at the scene's size and format
     struct Taa {
         bool open = false;
+        bool jittered = false;  // for TAA or FSR, not frame generation alone
         SceneView view{};
         bool cleared = false;  // the drawn motion, this view
         MotionHistory draws;
@@ -1063,6 +1104,7 @@ VulkanBackend::~VulkanBackend() {
             std::lock_guard lock(app::UiLock());
             ImGui_ImplVulkan_Shutdown();
         }
+        DropSwapChain();
         fsr::Shutdown();
         SavePipelineFile();
         for (auto& [key, t] : targets_) {
@@ -1081,8 +1123,6 @@ VulkanBackend::~VulkanBackend() {
             vkDestroyCommandPool(device_, f.pool, nullptr);
             vkDestroySemaphore(device_, f.acquired, nullptr);
         }
-        DestroySwapImages();
-        vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         vkDestroySemaphore(device_, timeline_, nullptr);
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : built_) vkDestroyPipeline(device_, p, nullptr);
@@ -1095,7 +1135,8 @@ VulkanBackend::~VulkanBackend() {
         DestroyImage(lut_);
         for (Image* i : {&out_[0], &out_[1], &bloom_[0], &bloom_[1], &expo_, &smaa_[0], &smaa_[1], &smaa_[2],
                          &smaa_lut_[0], &smaa_lut_[1], &ao_[0], &ao_[1], &taa_.drawn, &taa_.motion,
-                         &taa_.reactive, &taa_.history[0], &taa_.history[1], &fsr_in_, &upscaled_}) {
+                         &taa_.reactive, &taa_.history[0], &taa_.history[1], &fsr_in_, &upscaled_, &depth_one_,
+                         &hudless_.frame, &hudless_.toned, &hudless_.out[0], &hudless_.out[1]}) {
             DestroyImage(*i);
         }
         for (Image& i : soft_) DestroyImage(i);
@@ -1286,14 +1327,21 @@ bool VulkanBackend::CreateDevice() {
     }
     if (custom_border_) *tail = &want_border;
 
-    float priority = 1;
-    VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qi.queueFamilyIndex = family_;
-    qi.queueCount = 1;
-    qi.pQueuePriorities = &priority;
+    std::vector<uint32_t> counts;
+    PlanGenerationQueues(counts);
+    std::vector<float> priorities(*std::max_element(counts.begin(), counts.end()), 1.0f);
+    std::vector<VkDeviceQueueCreateInfo> queues;
+    for (uint32_t f = 0; f < counts.size(); f++) {
+        if (!counts[f]) continue;
+        VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        qi.queueFamilyIndex = f;
+        qi.queueCount = counts[f];
+        qi.pQueuePriorities = priorities.data();
+        queues.push_back(qi);
+    }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &want.f};
-    di.queueCreateInfoCount = 1;
-    di.pQueueCreateInfos = &qi;
+    di.queueCreateInfoCount = uint32_t(queues.size());
+    di.pQueueCreateInfos = queues.data();
     di.enabledExtensionCount = uint32_t(names.size());
     di.ppEnabledExtensionNames = names.data();
     if (vkCreateDevice(physical_, &di, nullptr, &device_) != VK_SUCCESS) {
@@ -1307,9 +1355,51 @@ bool VulkanBackend::CreateDevice() {
     }
     device_ready_ = true;
     vkGetDeviceQueue(device_, family_, 0, &queue_);
+    fg_.game = {queue_, family_};
+    if (fg_queues_) {
+        vkGetDeviceQueue(device_, fg_.present.family, fg_present_index_, &fg_.present.queue);
+        vkGetDeviceQueue(device_, fg_.acquire.family, fg_acquire_index_, &fg_.acquire.queue);
+    }
     LOGR("Vulkan features: anisotropy %d, wireframe %d, robust buffers %d, depth bias control %d, border colours %d, "
          "FSR %d", aniso_, wireframe_, robust_, bias_control_, custom_border_, fsr_ready_);
     return true;
+}
+
+// frame generation's swap chain presents and acquires on queues of its own: the present one in another family that
+// draws or computes, else the game's, else any that presents; the acquire one wherever a queue is left. counts:
+// the queues each family makes
+void VulkanBackend::PlanGenerationQueues(std::vector<uint32_t>& counts) {
+    uint32_t n = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_, &n, nullptr);
+    std::vector<VkQueueFamilyProperties> families(n);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_, &n, families.data());
+    counts.assign(n, 0);
+    counts[family_] = 1;
+    auto spare = [&](uint32_t f) { return counts[f] < families[f].queueCount; };
+    auto presents = [&](uint32_t f) {
+        VkBool32 ok = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(physical_, f, surface_, &ok);
+        return ok && spare(f);
+    };
+    constexpr VkQueueFlags kWork = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+    int present = -1;
+    for (uint32_t f = 0; f < n && present < 0; f++) {
+        if (f != family_ && (families[f].queueFlags & kWork) && presents(f)) present = int(f);
+    }
+    if (present < 0 && presents(family_)) present = int(family_);
+    for (uint32_t f = 0; f < n && present < 0; f++) {
+        if (presents(f)) present = int(f);
+    }
+    if (present < 0) return;
+    fg_.present.family = uint32_t(present);
+    fg_present_index_ = counts[present]++;
+    for (uint32_t f = 0; f < n; f++) {
+        if (!spare(f)) continue;
+        fg_.acquire.family = f;
+        fg_acquire_index_ = counts[f]++;
+        fg_queues_ = true;
+        return;
+    }
 }
 
 // FSR's compute shaders: storage images read and written without a format, which they need, then 16 bit maths,
@@ -2386,11 +2476,14 @@ void LogTaa(const char* what) {
 
 void VulkanBackend::SceneBegin(const SceneView& v) {
     upscaling_ = Fsr();
-    if (!upscaling_ && !app::Get().taa) return;
+    // TAA and FSR jitter the view; frame generation alone draws it as the game does
+    taa_.jittered = upscaling_ || app::Get().taa;
+    if (!taa_.jittered && !generation_swap_) return;
     taa_.view = v;
     // eight phases for each output pixel a view pixel covers
     float ratio = upscaling_ ? scale_ / scene_scale_ : 1.0f;
     TaaJitter(taa_.phase++, uint32_t(std::ceil(kTaaPhases * ratio * ratio)), taa_.jitter);
+    if (!taa_.jittered) taa_.jitter[0] = taa_.jitter[1] = 0;
     taa_.draws.Begin();
     taa_.surfaces.clear();
     taa_.cleared = false;
@@ -2400,15 +2493,15 @@ void VulkanBackend::SceneBegin(const SceneView& v) {
 }
 
 // the view's motion, then its colour resolved over the history and sharpened back into the scene, or with FSR
-// upscaled into the output
+// upscaled into the output; frame generation takes the depth and motion
 void VulkanBackend::SceneEnd(const State& s) {
     if (!std::exchange(taa_.open, false)) return;
     Target* rt = FindTarget(s.rt, false);
     Target* ds = FindTarget(s.zs, true);
     bool upscale = std::exchange(upscaling_, false);
     bool scene = rt && ds && rt->gw == guest_w_ && rt->gh == guest_h_ && ds->w == rt->w && ds->h == rt->h;
-    // TAA and FSR draw without MSAA
-    if (!scene || rt->samples > 1 || ds->samples > 1) {
+    // TAA and FSR draw without MSAA, frame generation alone reads a multisampled view's first sample
+    if (!scene || (taa_.jittered && (rt->samples > 1 || ds->samples > 1))) {
         LogTaa("the view drew no back buffer sized scene");
         return;
     }
@@ -2433,16 +2526,18 @@ void VulkanBackend::SceneEnd(const State& s) {
     bool motion = DrawMotion(*ds, view);
     bool ok = motion;
     if (upscale) ok = UpscaleScene(s, *rt, *ds, reset || !motion);
-    else ok = motion && ResolveTaa(*rt, reset);
+    else if (taa_.jittered) ok = motion && ResolveTaa(*rt, reset);
     taa_.fresh = !ok;
     LogScene(ok, upscale, *rt);
+    if (generation_swap_ && motion) PrepareGeneration(*rt, *ds, reset);
 }
 
 void VulkanBackend::LogScene(bool ok, bool upscale, const Target& rt) {
     char what[96];
     if (!ok) std::snprintf(what, sizeof(what), "not resolved, the view can't be reprojected or a pass failed");
     else if (upscale) std::snprintf(what, sizeof(what), "FSR upscaling %ux%u", rt.w, rt.h);
-    else std::snprintf(what, sizeof(what), "resolving %ux%u", rt.w, rt.h);
+    else if (taa_.jittered) std::snprintf(what, sizeof(what), "resolving %ux%u", rt.w, rt.h);
+    else std::snprintf(what, sizeof(what), "motion for frame generation, %ux%u", rt.w, rt.h);
     LogTaa(what);
 }
 
@@ -2493,7 +2588,12 @@ bool VulkanBackend::DrawMotion(Target& ds, const MotionView& view) {
     float c[kMotionConstants];
     if (!FillMotionConstants(view, c)) return false;
     ClearDrawnMotion();
-    return DrawPostPass("motion", taa_.motion, {{&ds.img, &taa_.drawn}}, c, {.hlsl = kMotionHlsl});
+    PostInputs in{{&ds.img, &taa_.drawn}};
+    if (ds.samples == 1) return DrawPostPass("motion", taa_.motion, in, c, {.hlsl = kMotionHlsl});
+    // a multisampled view's at its first sample, frame generation's depth too
+    static const std::string ms = std::string("#define MS 1\n") + kMotionHlsl;
+    if (!DrawPostPass("motion_ms", taa_.motion, in, c, {.hlsl = ms.c_str()})) return false;
+    return EnsureDepthOne(ds.w, ds.h) && DrawPostPass("depth_one", depth_one_, in, c, {.hlsl = ms.c_str()});
 }
 
 // this frame's history from the scene over last frame's, sharpened back into the scene
@@ -2561,7 +2661,10 @@ bool VulkanBackend::UpscaleScene(const State& s, Target& rt, Target& ds, bool re
     Target* out = EnsureTarget(s.rt, false);
     Target* out_ds = EnsureTarget(s.zs, true);
     if (!out || !out_ds || !EnsureUpscaleImages(rt, *out)) return false;
-    fsr::Frame f = FsrFrame(ds, reset, DrawFsrInputs(rt));
+    bool reactive = DrawFsrInputs(rt);
+    fsr::Frame f = FsrFrame(fsr_in_, ds.img, reset);
+    if (reactive) f.reactive = FsrImage(taa_.reactive);
+    f.output = FsrImage(upscaled_);
     for (Image* i : {&fsr_in_, &ds.img, &taa_.motion, &taa_.reactive}) Transition(*i, kShaderRead);
     Transition(upscaled_, kStorage);
     EndRendering();
@@ -2607,18 +2710,15 @@ bool VulkanBackend::DrawFsrInputs(Target& rt) {
     return DrawPostPass("reactive", taa_.reactive, {{nullptr, &taa_.drawn}}, none, {.hlsl = kMotionHlsl});
 }
 
-// the view as FSR takes it: colour, depth, motion and the reactive mask, the camera, the jitter
-fsr::Frame VulkanBackend::FsrFrame(const Target& ds, bool reset, bool reactive) const {
+// the view as FSR and frame generation take it: colour, depth and motion, the camera, the jitter
+fsr::Frame VulkanBackend::FsrFrame(const Image& color, const Image& depth, bool reset) const {
     const float* p = taa_.view.camera_to_screen;
     // a D3D projection: depth = m10 + m14 / z, so 0 at the near plane and 1 at the far one, infinite at m10 = 1
     constexpr float kFarthest = 1e7f;
-    auto image = [](const Image& i) { return fsr::Image{nullptr, uint32_t(i.format), i.w, i.h, i.image}; };
     fsr::Frame f;
-    f.color = image(fsr_in_);
-    f.depth = image(ds.img);
-    f.motion = image(taa_.motion);
-    if (reactive) f.reactive = image(taa_.reactive);
-    f.output = image(upscaled_);
+    f.color = FsrImage(color);
+    f.depth = FsrImage(depth);
+    f.motion = FsrImage(taa_.motion);
     f.near_plane = p[10] ? -p[14] / p[10] : 0;
     f.far_plane = p[10] < 1 ? p[14] / (1 - p[10]) : kFarthest;
     f.fov_y = 2 * std::atan(1 / p[5]);
@@ -2643,6 +2743,130 @@ void VulkanBackend::UpscaleDepth(Target& ds, Target& out) {
     const float none[4] = {};
     DrawFullScreen(p, none, sizeof(none), views);
     out.drawn = true;
+}
+
+// Frame generation
+
+// its swap chain takes queues of its own the device may not have
+bool VulkanBackend::GenerationWanted() const {
+    return kStory && fg_queues_ && app::Get().frame_generation && fsr::FrameGeneration();
+}
+
+// its swap chain made or dropped as the setting changes; ResizeSwap makes the swap chain again
+void VulkanBackend::RecreateSwapChain() {
+    DropSwapChain();
+    generation_wanted_ = GenerationWanted();
+    ResizeSwap();
+}
+
+bool VulkanBackend::EnsureDepthOne(uint32_t w, uint32_t h) {
+    if (depth_one_.image && depth_one_.w == w && depth_one_.h == h) return true;
+    return CreatePostImage(depth_one_, DXGI_FORMAT_R32_FLOAT, w, h);
+}
+
+// the view's depth and motion handed to frame generation, never over the F10 panel
+void VulkanBackend::PrepareGeneration(Target& rt, Target& ds, bool reset) {
+    ConfigureGeneration(!app::MenuOpen(), rt.w, rt.h);
+    float to_world[16];
+    if (!CameraToWorld(taa_.view, to_world)) return;
+    Image& depth = ds.samples > 1 ? depth_one_ : ds.img;
+    fsr::Frame f = FsrFrame(rt.img, depth, reset);
+    for (int i = 0; i < 3; i++) {
+        f.camera_right[i] = to_world[i];
+        f.camera_up[i] = to_world[4 + i];
+        f.camera_forward[i] = to_world[8 + i];
+        f.camera_position[i] = to_world[12 + i];
+    }
+    Transition(depth, kShaderRead);
+    Transition(taa_.motion, kShaderRead);
+    EndRendering();
+    fsr::Prepare(Cmd(), f);
+}
+
+// once a frame before its present through frame generation's swap chain
+void VulkanBackend::ConfigureGeneration(bool enabled, uint32_t render_w, uint32_t render_h) {
+    configured_ = presents_;
+    fsr::Generation g;
+    g.swap = swapchain_;
+    g.index = presents_;
+    g.enabled = enabled;
+    g.frames = app::Get().frame_generation;
+    g.render_w = render_w;
+    g.render_h = render_h;
+    std::copy(std::begin(frame_rect_), std::end(frame_rect_), g.rect);
+    g.w = bb_w_;
+    g.h = bb_h_;
+    g.format = uint32_t(swap_format_);
+    g.hdr = hdr_out_;
+    if (enabled && EnsureHudless()) {
+        g.hudless_image = hudless_.out[presents_ % 2].image;
+        hudless_.used = presents_;
+    }
+    fsr::Configure(g);
+}
+
+// the view's output as its post effects left it, before the HUD draws over it
+void VulkanBackend::HudBegin(const State& s) {
+    if (!generation_swap_) return;
+    Target* rt = FindTarget(s.rt, false);
+    if (!rt || rt->gw != guest_w_ || rt->gh != guest_h_) return;
+    Image& frame = hudless_.frame;
+    bool sized = frame.image && frame.w == rt->w && frame.h == rt->h && frame.format == rt->img.format;
+    if (!sized && !CreatePostImage(frame, rt->fmt, rt->w, rt->h)) {
+        LOGE("vulkan: no frame without the HUD");
+        return;
+    }
+    // a multisampled frame is resolved into one sample
+    Image* src = ReadableImage(*rt);
+    if (!src) return;
+    Transition(*src, kReadOnly);
+    SetBlitTarget(frame);
+    const float all[4] = {0, 0, 1, 1};
+    Blit(src->view, all, {.alpha = true, .rtv = rt->fmt});
+    hudless_.fmt = rt->fmt;
+    hudless_.hdr = rt->hdr;
+    hudless_.kept = presents_;
+}
+
+// the back buffer's size and format, made again when they change
+bool VulkanBackend::EnsureHudless() {
+    DXGI_FORMAT format = hdr_out_ ? kHdr10Format : kBgra;
+    const Image& first = hudless_.out[0];
+    if (first.image && first.w == bb_w_ && first.h == bb_h_ && first.format == Vk(format)) return true;
+    for (Image& out : hudless_.out) {
+        if (CreatePostImage(out, format, bb_w_, bb_h_)) continue;
+        LOGE("vulkan: no %ux%u back buffer without the HUD", bb_w_, bb_h_);
+        return false;
+    }
+    return true;
+}
+
+// the frame kept before the HUD as the back buffer shows it, else the shown frame itself
+void VulkanBackend::DrawHudless(Target* t, VkImageView r, bool pillarbox) {
+    Image& out = hudless_.out[presents_ % 2];
+    bool kept = t && hudless_.kept == presents_ && (!hudless_.hdr || ToneHudless());
+    Image& shown = hudless_.hdr ? hudless_.toned : hudless_.frame;
+    if (kept) {
+        Transition(shown, kReadOnly);
+        r = shown.view;
+    }
+    if (hdr_out_ && EnsureOutTargets()) {
+        DrawHdrFrame(r, pillarbox, out, false);
+    } else {
+        DrawSdrFrame(r, pillarbox, out, false);
+    }
+    Transition(out, kShaderRead);
+}
+
+// the kept frame tone mapped as Resolve did the shown one, with that frame's bloom and exposure
+bool VulkanBackend::ToneHudless() {
+    const Image& frame = hudless_.frame;
+    if (!bloom_[0].image || !expo_.image) return false;
+    Image& toned = hudless_.toned;
+    bool sized = toned.image && toned.w == frame.w && toned.h == frame.h && toned.format == frame.format;
+    if (!sized && !CreatePostImage(toned, hudless_.fmt, frame.w, frame.h)) return false;
+    float pt[8] = {kHeadroom, kBloomStrength};
+    return DrawPostPass("tone", toned, {{&hudless_.frame, &bloom_[0], &expo_}}, pt);
 }
 
 // the surface's target at its size, null when there is none
@@ -3771,18 +3995,18 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
     ci.compositeAlpha = composite;
     ci.presentMode = PresentMode(vsync);
     ci.clipped = VK_TRUE;
-    ci.oldSwapchain = swapchain_;
     VkSwapchainKHR fresh = VK_NULL_HANDLE;
-    if (vkCreateSwapchainKHR(device_, &ci, nullptr, &fresh) != VK_SUCCESS) {
+    if (!ReplaceSwapChain(ci, fresh)) {
         LOGE("vulkan: no swap chain");
         return false;
     }
     DestroySwapImages();
-    vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+    if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = fresh;
-    vkGetSwapchainImagesKHR(device_, swapchain_, &n, nullptr);
+    PFN_vkGetSwapchainImagesKHR get_images = generation_swap_ ? fg_.get_images : vkGetSwapchainImagesKHR;
+    get_images(device_, swapchain_, &n, nullptr);
     std::vector<VkImage> raw(n);
-    vkGetSwapchainImagesKHR(device_, swapchain_, &n, raw.data());
+    get_images(device_, swapchain_, &n, raw.data());
     for (VkImage image : raw) {
         Image i;
         i.image = image;
@@ -3808,8 +4032,29 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
     hdr_out_ = hdr10;
     swap_format_ = format;
     swap_stale_ = false;
-    LOGR("vulkan: swap chain %ux%u, %u images, present mode %d", bb_w_, bb_h_, n, int(ci.presentMode));
+    LOGR("vulkan: swap chain %ux%u, %u images, present mode %d%s", bb_w_, bb_h_, n, int(ci.presentMode),
+         generation_swap_ ? ", FSR frame generation's" : "");
     return true;
+}
+
+// frame generation's swap chain is made afresh each time, from no swap chain: the one in use goes first
+bool VulkanBackend::ReplaceSwapChain(VkSwapchainCreateInfoKHR& ci, VkSwapchainKHR& fresh) {
+    generation_wanted_ = GenerationWanted();
+    if (generation_swap_ || generation_wanted_) DropSwapChain();
+    ci.oldSwapchain = swapchain_;
+    generation_swap_ = generation_wanted_ && fsr::CreateSwapChain(ci, fg_, fresh);
+    if (generation_swap_) return true;
+    return vkCreateSwapchainKHR(device_, &ci, nullptr, &fresh) == VK_SUCCESS;
+}
+
+// the swap chain and its images go, frame generation's through FSR
+void VulkanBackend::DropSwapChain() {
+    vkDeviceWaitIdle(device_);
+    DestroySwapImages();
+    if (generation_swap_) fsr::DestroySwapChain(device_, fg_, swapchain_);
+    else if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+    swapchain_ = VK_NULL_HANDLE;
+    generation_swap_ = false;
 }
 
 void VulkanBackend::UploadGammaRamp(uint32_t brightness, uint32_t contrast) {
@@ -3826,7 +4071,8 @@ void VulkanBackend::UploadGammaRamp(uint32_t brightness, uint32_t contrast) {
 
 // false when the swap chain is out of date: made again at the next present, this frame not shown
 bool VulkanBackend::Acquire(VkSemaphore acquired, uint32_t& index) {
-    VkResult r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+    PFN_vkAcquireNextImageKHR acquire = generation_swap_ ? fg_.acquire_image : vkAcquireNextImageKHR;
+    VkResult r = acquire(device_, swapchain_, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
     if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) swap_stale_ = true;
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
@@ -3850,6 +4096,8 @@ void VulkanBackend::BlitFrame(VkImageView r, bool pillarbox, DXGI_FORMAT rtv) {
     float vh = vw / aspect;
     if (pillarbox) vw = vh * 4.0f / 3.0f;
     float uv[4] = {0, 0, 1, 1};
+    const uint32_t rect[4] = {uint32_t((w - vw) / 2), uint32_t((h - vh) / 2), uint32_t(vw), uint32_t(vh)};
+    std::copy(std::begin(rect), std::end(rect), frame_rect_);
     SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
     SetScissor({0, 0, LONG(bb_w_), LONG(bb_h_)});
     uint32_t mode = app::Get().colour_blind;
@@ -3877,9 +4125,10 @@ void VulkanBackend::DrawFrame(Target* t, bool pillarbox, uint32_t index) {
         DrawSdrFrame(r, pillarbox, bb);
     }
     Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if (generation_swap_ && hudless_.used == presents_) DrawHudless(t, r, pillarbox);
 }
 
-void VulkanBackend::DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb) {
+void VulkanBackend::DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui) {
     BeginRendering(&bb, nullptr);
     VkClearAttachment black{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
     black.clearValue.color.float32[3] = 1;
@@ -3888,7 +4137,7 @@ void VulkanBackend::DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb) {
     // without its targets an HDR10 back buffer stays black: the SDR pipelines don't match its format
     if (hdr_out_) return;
     if (r) BlitFrame(r, pillarbox, kBgra);
-    RenderUi();
+    if (ui) RenderUi();
 }
 
 bool VulkanBackend::EnsureOutTargets() {
@@ -3898,14 +4147,14 @@ bool VulkanBackend::EnsureOutTargets() {
 
 // the frame and the panel each into a target of their own, then both into the back buffer as HDR10; the panel
 // stays at SDR white
-void VulkanBackend::DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb) {
+void VulkanBackend::DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui) {
     const float clear[4] = {};
     ClearImage(out_[0], clear);
     ClearImage(out_[1], clear);
     SetBlitTarget(out_[0]);
     if (r) BlitFrame(r, pillarbox, kHdrFormat);
     SetBlitTarget(out_[1]);
-    RenderUi();
+    if (ui) RenderUi();
     PostInputs in{{&out_[0], &out_[1], nullptr}};
     float p[8] = {paper_nits_, peak_nits_, 0, 0};
     DrawPostPass("hdr10", bb, in, p, {.hlsl = kHdrHlsl});
@@ -3918,7 +4167,8 @@ void VulkanBackend::PresentImage(uint32_t index) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &index;
-    VkResult r = vkQueuePresentKHR(queue_, &pi);
+    PFN_vkQueuePresentKHR present = generation_swap_ ? fg_.present_image : vkQueuePresentKHR;
+    VkResult r = present(queue_, &pi);
     if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) swap_stale_ = true;
 }
 
@@ -3963,6 +4213,7 @@ void VulkanBackend::Present(const Surface& front, bool pillarbox) {
         StartCapture(cap_);
     }
     DetectHdr();
+    if (GenerationWanted() != generation_wanted_) RecreateSwapChain();
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
@@ -3982,6 +4233,7 @@ void VulkanBackend::Present(const Surface& front, bool pillarbox) {
     Presenting p{f.acquired, show ? rendered_[index] : VK_NULL_HANDLE};
     Submit(false, show ? &p : nullptr);
     present_value_[presents_ % (kFrames + 1)].store(value_);
+    if (generation_swap_ && configured_ != presents_) ConfigureGeneration(false, 0, 0);
     if (show) {
         PresentImage(index);
         shown_ = true;
