@@ -358,6 +358,7 @@ struct Image {
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;    // what shaders read: the colour, or a depth image's depth
     VkImageView attach = VK_NULL_HANDLE;  // a depth image's depth and stencil as an attachment
+    VkImageView stencil = VK_NULL_HANDLE;  // a depth image's stencil in green, made when a pass reads it
     Allocation mem;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -445,7 +446,8 @@ struct SamplerDesc {
 };
 
 // a full screen pass's pipeline: its source and entry points, then the target's format and samples and the blend
-enum class PassBlend : uint32_t { Replace, Over, Factor };
+// Multiply: colour times the target's, its alpha kept; AlphaOnly writes alpha alone
+enum class PassBlend : uint32_t { Replace, Over, Factor, Multiply, AlphaOnly };
 struct PassKey {
     const char* hlsl;
     const char* vs;
@@ -453,11 +455,38 @@ struct PassKey {
     VkFormat format;
     uint32_t samples = 1;
     PassBlend blend = PassBlend::Replace;
+    const char* defines = "";
 };
 
 // what a full screen pass reads at t0 to t2, made readable before its target opens
 struct PostInputs {
     Image* img[3];
+};
+
+// a pass of kAoHlsl or kSoftShadowHlsl: its target and the scissor inside it, the blend, what it reads at t0 to t3
+// made readable first, a view in place of an image's own where one is given; ms: the depth it reads is multisampled
+struct ScenePass {
+    const char* hlsl;
+    const char* entry;
+    Image* out;
+    RECT scissor;
+    PassBlend blend = PassBlend::Replace;
+    Image* reads[4] = {};
+    VkImageView views[4] = {};
+    bool ms = false;
+};
+
+// what the ambient occlusion passes share: kAoHlsl's constants, the scene rectangle, whether it is GTAO
+struct AoFrame {
+    float c[20];
+    RECT rect;
+    bool gtao;
+};
+
+// what the soft shadow passes share: kSoftShadowHlsl's constants, the scene's viewport in its pixels
+struct SoftShadowFrame {
+    float c[12];
+    RECT rect;
 };
 
 // Shrink's settings past the source and the size
@@ -537,6 +566,9 @@ public:
     void RecordLate(uint32_t data) override;
     void Flush() override;
     void SetGamma(const uint8_t* ramp) override;
+    void Occlusion(const State& s, const float p[kOcclusionParams]) override;
+    void FilterShadows(const State& s, const float p[kShadowFilterParams]) override;
+    void ApplyShadows(const State& s) override;
     void WaitGpuFrame(uint64_t n) override;
 
 private:
@@ -620,6 +652,14 @@ private:
     bool EnsureSmaaLookups();
     bool EnsureSmaaTargets(DXGI_FORMAT fmt, uint32_t w, uint32_t h);
     bool DrawSmaaPasses(Image& src, const char* hlsl);
+    bool DrawScenePass(const ScenePass& p, const float* c, size_t bytes);
+    VkImageView EnsureStencilView(Image& img);
+    // Occlusion, in order, each callee right after its caller
+    bool EnsureAoTargets(uint32_t w, uint32_t h);
+    void DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f);
+    // FilterShadows, in order, each callee right after its caller
+    bool EnsureSoftShadowTargets(uint32_t w, uint32_t h);
+    bool DrawSoftShadowPasses(Target& rt, Target& ds, const SoftShadowFrame& f);
 
     // targets
     Target* FindTarget(const Surface& s, bool depth);
@@ -831,6 +871,15 @@ private:
     Image smaa_[3];
     Image smaa_lut_[2];
     DXGI_FORMAT smaa_fmt_ = DXGI_FORMAT_UNKNOWN;
+    // ambient occlusion: the raw pass and its first blur, each with view z beside it
+    Image ao_[2];
+    // Chaos Theory's soft shadows: the targets, the scene size they were made for, and what ApplyShadows writes back
+    Image soft_[kSoftShadowTargets];
+    uint32_t soft_w_ = 0;
+    uint32_t soft_h_ = 0;
+    uint32_t soft_scale_ = 1;  // the copy and the mask over Chaos Theory's 256x256 and 128x128
+    uint32_t soft_rt_ = 0;     // surface data of the scene FilterShadows filtered, 0 when none is pending
+    SoftShadowFrame soft_frame_{};
 
     // surfaces locked without a wait: copies in flight, the newest finished one goes to guest memory
     struct Late {
@@ -937,9 +986,10 @@ VulkanBackend::~VulkanBackend() {
         for (Image& d : dummy_) DestroyImage(d);
         DestroyImage(lut_);
         for (Image* i : {&out_[0], &out_[1], &bloom_[0], &bloom_[1], &expo_, &smaa_[0], &smaa_[1], &smaa_[2],
-                         &smaa_lut_[0], &smaa_lut_[1]}) {
+                         &smaa_lut_[0], &smaa_lut_[1], &ao_[0], &ao_[1]}) {
             DestroyImage(*i);
         }
+        for (Image& i : soft_) DestroyImage(i);
         vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
         vkDestroyPipelineLayout(device_, layout_, nullptr);
         vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
@@ -1390,6 +1440,7 @@ bool VulkanBackend::CreateImage(const ImageDesc& d, Image& out) {
 void VulkanBackend::DestroyImage(Image& i) {
     if (i.view) vkDestroyImageView(device_, i.view, nullptr);
     if (i.attach) vkDestroyImageView(device_, i.attach, nullptr);
+    if (i.stencil) vkDestroyImageView(device_, i.stencil, nullptr);
     if (i.image) vkDestroyImage(device_, i.image, nullptr);
     memory_.Free(i.mem);
     i = {};
@@ -1736,6 +1787,7 @@ uint64_t PassHash(const PassKey& k) {
     uint64_t h = Hash(&k.hlsl, sizeof(k.hlsl));
     h = Hash(k.vs, std::strlen(k.vs), h);
     h = Hash(k.ps, std::strlen(k.ps), h);
+    h = Hash(k.defines, std::strlen(k.defines), h);
     const uint32_t tail[3] = {uint32_t(k.format), k.samples, uint32_t(k.blend)};
     return Hash(tail, sizeof(tail), h);
 }
@@ -1746,8 +1798,9 @@ VkPipeline VulkanBackend::EnsurePassPipeline(const PassKey& k) {
     auto it = pass_pipelines_.find(h);
     if (it != pass_pipelines_.end()) return it->second;
     VkPipeline& p = pass_pipelines_[h];
-    uint64_t vh = shaders_.Register(k.hlsl, k.vs, kSpirvVs);
-    uint64_t ph = shaders_.Register(k.hlsl, k.ps, kSpirvPs);
+    std::string text = std::string(k.defines) + k.hlsl;
+    uint64_t vh = shaders_.Register(text, k.vs, kSpirvVs);
+    uint64_t ph = shaders_.Register(text, k.ps, kSpirvPs);
     bool unused = false;
     ID3DBlob* vs = shaders_.EnsureCode(vh, true, unused);
     ID3DBlob* ps = shaders_.EnsureCode(ph, true, unused);
@@ -1776,6 +1829,14 @@ VkPipeline VulkanBackend::EnsurePassPipeline(const PassKey& k) {
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_CONSTANT_COLOR;
         blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
     }
+    if (k.blend == PassBlend::Multiply) {
+        blend.blendEnable = VK_TRUE;
+        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blend.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    }
+    if (k.blend == PassBlend::AlphaOnly) blend.colorWriteMask = VK_COLOR_COMPONENT_A_BIT;
     uint32_t dynamic = k.blend == PassBlend::Factor ? uint32_t(std::size(kPassDynamic)) : kPassDynamicNoFactor;
     PipelineParts parts{.vs = vm, .ps = pm, .input = &input, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                         .raster = &rs, .samples = k.samples, .depth = &ds, .blend = &blend, .color = k.format,
@@ -1985,6 +2046,174 @@ Image* VulkanBackend::Smaa(Image& src, DXGI_FORMAT fmt, uint32_t w, uint32_t h) 
     if (!EnsureSmaaTargets(fmt, w, h)) return nullptr;
     if (!DrawSmaaPasses(src, hlsl.c_str())) return nullptr;
     return &smaa_[2];
+}
+
+// one pass over the scene's frame, its viewport the whole target; false when its shaders can't be made
+bool VulkanBackend::DrawScenePass(const ScenePass& p, const float* c, size_t bytes) {
+    const char* defines = p.ms ? "#define MS 1\n" : "";
+    PassKey k{p.hlsl, "vs", p.entry, p.out->format, p.out->samples, p.blend, defines};
+    VkPipeline pipeline = EnsurePassPipeline(k);
+    if (!pipeline) return false;
+    VkImageView views[kStages] = {};
+    for (int i = 0; i < 4; i++) {
+        if (!p.reads[i]) continue;
+        Transition(*p.reads[i], kReadOnly);
+        views[i] = p.views[i] ? p.views[i] : p.reads[i]->view;
+    }
+    BeginRendering(p.out, nullptr);
+    SetViewport(0, 0, float(p.out->w), float(p.out->h));
+    SetScissor(p.scissor);
+    DrawFullScreen(pipeline, c, bytes, views);
+    return true;
+}
+
+// Vulkan reads stencil in red, the passes read it in green as Direct3D's X24_G8 view gives it
+VkImageView VulkanBackend::EnsureStencilView(Image& img) {
+    if (img.stencil) return img.stencil;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = img.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = img.format;
+    vi.components.g = VK_COMPONENT_SWIZZLE_R;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device_, &vi, nullptr, &img.stencil) != VK_SUCCESS) img.stencil = VK_NULL_HANDLE;
+    return img.stencil;
+}
+
+bool VulkanBackend::EnsureAoTargets(uint32_t w, uint32_t h) {
+    if (ao_[1].image && ao_[1].w == w && ao_[1].h == h) return true;
+    return CreatePostImage(ao_[0], kAoFormat, w, h) && CreatePostImage(ao_[1], kAoFormat, w, h);
+}
+
+// occlusion from ds's depth, blurred across, then blurred down and multiplied into rt
+void VulkanBackend::DrawOcclusionPasses(Target& rt, Target& ds, const AoFrame& f) {
+    VkImageView stencil = EnsureStencilView(ds.img);
+    if (!stencil) return;
+    float c[20];
+    std::memcpy(c, f.c, sizeof(c));
+    ScenePass occlusion{.hlsl = kAoHlsl, .entry = f.gtao ? "gtao" : "occlusion", .out = &ao_[0], .scissor = f.rect,
+                        .reads = {&ds.img, nullptr, &ds.img}, .views = {nullptr, nullptr, stencil},
+                        .ms = ds.samples > 1};
+    if (!DrawScenePass(occlusion, c, sizeof(c))) return;
+    // kAoHlsl's opt.zw: each pass's blur step
+    c[14] = 1;
+    ScenePass blur{.hlsl = kAoHlsl, .entry = "occlusion_blur", .out = &ao_[1], .scissor = f.rect,
+                   .reads = {nullptr, &ao_[0]}};
+    if (!DrawScenePass(blur, c, sizeof(c))) return;
+    c[14] = 0;
+    c[15] = 1;
+    ScenePass apply{.hlsl = kAoHlsl, .entry = "occlusion_apply", .out = &rt.img, .scissor = f.rect,
+                    .blend = PassBlend::Multiply, .reads = {nullptr, &ao_[1]}};
+    DrawScenePass(apply, c, sizeof(c));
+    rt.drawn = true;
+}
+
+// p: 1 / the projection's x and y scale, its x and y centre, then view z = p[4] / (ndc depth - p[5])
+void VulkanBackend::Occlusion(const State& s, const float p[kOcclusionParams]) {
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    // the frame's own scene only, views drawn to smaller targets are left
+    if (!rt || !ds || rt->gw != guest_w_ || rt->gh != guest_h_ || ds->w != rt->w || ds->h != rt->h ||
+        ds->samples != rt->samples) {
+        return;
+    }
+    const auto& v = s.viewport;
+    float zr = v.max_z - v.min_z;
+    RECT rect = ScaledViewportRect(v, *rt);
+    if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
+    if (!EnsureAoTargets(rt->w, rt->h)) return;
+    float rect_w = float(rect.right - rect.left);
+    float rect_h = float(rect.bottom - rect.top);
+    // kAoHlsl's proj, zp, vp, opt and fog; each pass sets its blur step in opt.zw
+    AoFrame f{.c = {p[0], p[1], p[2], p[3], p[4] * zr, v.min_z + p[5] * zr, 0, 0,
+                    float(rect.left), float(rect.top), rect_w, rect_h, kAoRadius, kAoMaxSpan * rect_h, 0, 0,
+                    p[6], p[7], p[8], 0},
+              .rect = rect,
+              .gtao = p[9] != 0};
+    DrawOcclusionPasses(*rt, *ds, f);
+}
+
+bool VulkanBackend::EnsureSoftShadowTargets(uint32_t w, uint32_t h) {
+    if (soft_[kSoftFiltered].image && soft_w_ == w && soft_h_ == h) return true;
+    soft_w_ = w;
+    soft_h_ = h;
+    soft_scale_ = std::max<uint32_t>(1, uint32_t(std::lround(float(h) / guest_h_)));
+    uint32_t copy_size = kSoftSmallSize * soft_scale_;
+    uint32_t mask_size = kSoftQuarterSize * soft_scale_;
+    const uint32_t sizes[kSoftShadowTargets][2] = {
+        {copy_size, copy_size}, {mask_size, mask_size}, {mask_size, mask_size}, {w, h}};
+    for (int i = 0; i < kSoftShadowTargets; i++) {
+        if (!CreatePostImage(soft_[i], kSoftShadowFormats[i], sizes[i][0], sizes[i][1])) return false;
+    }
+    return true;
+}
+
+// the scene's depth and alpha to the 256x256 copy, its shadow to 128x128, the penumbra mask, the filtered shadow
+bool VulkanBackend::DrawSoftShadowPasses(Target& rt, Target& ds, const SoftShadowFrame& f) {
+    if (!EnsureFeedbackCopy(rt)) return false;
+    Image* depth = &ds.img;
+    Image* scene = &rt.fb;
+    Image* copy = &soft_[kSoftSmall];
+    bool ms = ds.samples > 1;
+    Image* reads[kSoftShadowTargets][4] = {
+        {depth, scene},
+        {nullptr, nullptr, copy},
+        {nullptr, nullptr, nullptr, &soft_[kSoftQuarter]},
+        {depth, scene, copy, &soft_[kSoftPenumbra]}};
+    const char* entries[kSoftShadowTargets] = {"shadow_small", "shadow_quarter", "shadow_penumbra", "shadow_filter"};
+    float c[12];
+    std::memcpy(c, f.c, sizeof(c));
+    for (int i = 0; i < kSoftShadowTargets; i++) {
+        Image& out = soft_[i];
+        RECT whole{0, 0, LONG(out.w), LONG(out.h)};
+        ScenePass pass{.hlsl = kSoftShadowHlsl, .entry = entries[i], .out = &out,
+                       .scissor = i == kSoftFiltered ? f.rect : whole, .ms = ms && reads[i][0]};
+        std::memcpy(pass.reads, reads[i], sizeof(pass.reads));
+        if (!DrawScenePass(pass, c, sizeof(c))) return false;
+    }
+    return true;
+}
+
+// p: view z = p[0] / (ndc depth - p[1])
+void VulkanBackend::FilterShadows(const State& s, const float p[kShadowFilterParams]) {
+    soft_rt_ = 0;
+    Target* rt = FindTarget(s.rt, false);
+    Target* ds = FindTarget(s.zs, true);
+    // the frame's own scene only
+    if (!rt || !ds || rt->gw != guest_w_ || rt->gh != guest_h_ || ds->w != rt->w || ds->h != rt->h ||
+        ds->samples != rt->samples) {
+        return;
+    }
+    const auto& v = s.viewport;
+    float zr = v.max_z - v.min_z;
+    RECT rect = ScaledViewportRect(v, *rt);
+    if (rect.right <= rect.left || rect.bottom <= rect.top || zr <= 0) return;
+    if (!EnsureSoftShadowTargets(rt->w, rt->h)) return;
+    float rect_w = float(rect.right - rect.left);
+    float rect_h = float(rect.bottom - rect.top);
+    float copy_size = float(kSoftSmallSize * soft_scale_);
+    float mask_size = float(kSoftQuarterSize * soft_scale_);
+    // kSoftShadowHlsl's zp, vp and sz
+    SoftShadowFrame f{.c = {p[0] * zr, v.min_z + p[1] * zr, 0, 0, float(rect.left), float(rect.top), rect_w, rect_h,
+                            copy_size, mask_size, 0, 0},
+                      .rect = rect};
+    if (!DrawSoftShadowPasses(*rt, *ds, f)) return;
+    soft_rt_ = s.rt.data;
+    soft_frame_ = f;
+}
+
+// the filtered shadow over the alpha of the scene FilterShadows read, inside its viewport
+void VulkanBackend::ApplyShadows(const State& s) {
+    Target* rt = FindTarget(s.rt, false);
+    bool pending = rt && soft_rt_ && s.rt.data == soft_rt_ && rt->w == soft_w_ && rt->h == soft_h_;
+    soft_rt_ = 0;
+    if (!pending) return;
+    float c[12];
+    std::memcpy(c, soft_frame_.c, sizeof(c));
+    ScenePass apply{.hlsl = kSoftShadowHlsl, .entry = "shadow_apply", .out = &rt->img, .scissor = soft_frame_.rect,
+                    .blend = PassBlend::AlphaOnly, .reads = {nullptr, &soft_[kSoftFiltered]}};
+    DrawScenePass(apply, c, sizeof(c));
+    rt->drawn = true;
 }
 
 // the surface's target at its size, null when there is none
