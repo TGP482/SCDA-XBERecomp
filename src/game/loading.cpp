@@ -429,11 +429,15 @@ void game::loading::AfterShowScreen(X86Context& ctx) {
     FullBar(ctx);
 }
 
-// the progress thread's bar (sub_00039566, the call returning at 0x39837), ret 0x30
+// the progress thread's bar (sub_00039566, the call returning at 0x39837), ret 0x30; over the first boot's movie it
+// only crawls on a timer, so it is left out there
+constexpr uint32_t kProgressMovie = 0x08;  // progress thread frame ebp-0x08: a movie is playing
+
 X86_EXTERN_FUNC(__imp__sub_002E65A4);
 X86_FUNC(sub_002E65A4) {
     bool bar = R32(ctx.esp) == 0x39837;
-    if (bar && KeptDisplayMarked()) {
+    bool over_movie = bar && R32(ctx.ebp - kProgressMovie);
+    if (bar && (KeptDisplayMarked() || over_movie)) {
         ctx.esp += 4 + 0x30;
         return;
     }
