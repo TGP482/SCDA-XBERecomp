@@ -71,6 +71,13 @@ constexpr Rule kOverlay[] = {
     {0xA2ADD30F, Mode::Centre}, {0x640C6602, Mode::Centre},
     {0x478A341D, Mode::Left},  // P_Sniper's instance of the comms area, its name not recovered
 };
+// P_Computer: the overlay rules, but the timer keeps its 4:3 place by the computer's 4:3 screen
+constexpr Rule kComputerScreen[] = {
+    {"A_noise", Mode::Stretch}, {"A_goggles", Mode::Stretch}, {"A_Goggles", Mode::Stretch},
+    {"A_timer", Mode::Centre},  {"A_Communications", Mode::Left},
+    {0xA2ADD30F, Mode::Centre}, {0x640C6602, Mode::Centre},
+    {0x478A341D, Mode::Left},
+};
 
 // P_Sniper: the overlay rules, and the side strips (1..65 and 576..640, top and bottom halves) beside its ring quarters
 constexpr Rule kSniper[] = {
@@ -105,7 +112,7 @@ struct Page {
 // its edges: stretched, the fade was drawn out and broken by the seam where they end; the sides are black past them
 constexpr Page kPages[] = {
     {"P_hud", kHud, Mode::Fill, true}, {"P_EEV", kOverlay, Mode::Spread}, {"P_Sniper", kSniper, Mode::Extend},
-    {"P_Camera", kOverlay},            {"P_opticcable", kOverlay},        {"P_Computer", kOverlay},
+    {"P_Camera", kOverlay},            {"P_opticcable", kOverlay},        {"P_Computer", kComputerScreen},
     {"P_Opsat", kMenu, Mode::Bars},           {"P_Goals", kMenu, Mode::Bars},
     {"P_Goals_details", kMenu, Mode::Bars},   {"P_Map", kMenu, Mode::Bars},
     {"P_Notes", kMenu, Mode::Bars},           {"P_DataFile", kMenu, Mode::Bars},
