@@ -591,6 +591,8 @@ Lookup Take(uint64_t key, Image& out) {
             if (!it->second) return Lookup::None;
             out = std::move(*it->second);
             g.loaded.erase(it);
+            // the next ask loads it again: a swapped in renderer or a texture made anew
+            g.asked.erase(key);
             return Lookup::Ready;
         }
         if (!g.asked.insert(key).second) return Lookup::Loading;
