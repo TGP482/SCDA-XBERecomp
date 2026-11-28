@@ -74,14 +74,19 @@ public:
     virtual void WaitResource(uint32_t /*resource*/) {}
     // until the GPU has drawn present number n, counted from 0; any thread
     virtual void WaitGpuFrame(uint64_t /*n*/) {}
+    // the GPU was removed, hung or reset: nothing drawn shows again; any thread
+    virtual bool Lost() { return false; }
 
 private:
     uint32_t fence_ = 0;
 };
 
 std::unique_ptr<Backend> CreateBackend(app::Renderer renderer);
+// a feature level 11_0 device on the hardware adapter the Direct3D 12 renderer uses
+bool D3D12Supported();
 // the same backend driven from a thread of its own: calls return once recorded
 // it swaps in the renderer the settings name after the present that finds them changed; renderer: inner's
+// one that fails to start, or loses the GPU, gives way to the first of the others that starts
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer);
 
 // the pipeline library to disk now: before a quick reboot starts the next process, and at quit

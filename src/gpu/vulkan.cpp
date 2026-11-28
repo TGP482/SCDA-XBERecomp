@@ -611,6 +611,7 @@ public:
     void SceneEnd(const State& s) override;
     void HudBegin(const State& s) override;
     void WaitGpuFrame(uint64_t n) override;
+    bool Lost() override { return lost_; }
 
 private:
     struct Frame {
@@ -4074,6 +4075,7 @@ bool VulkanBackend::Acquire(VkSemaphore acquired, uint32_t& index) {
     PFN_vkAcquireNextImageKHR acquire = generation_swap_ ? fg_.acquire_image : vkAcquireNextImageKHR;
     VkResult r = acquire(device_, swapchain_, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
     if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) swap_stale_ = true;
+    if (r == VK_ERROR_DEVICE_LOST) lost_ = true;
     return r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
 }
 
@@ -4170,6 +4172,7 @@ void VulkanBackend::PresentImage(uint32_t index) {
     PFN_vkQueuePresentKHR present = generation_swap_ ? fg_.present_image : vkQueuePresentKHR;
     VkResult r = present(queue_, &pi);
     if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) swap_stale_ = true;
+    if (r == VK_ERROR_DEVICE_LOST) lost_ = true;
 }
 
 void VulkanBackend::ReleaseOldTextures() {

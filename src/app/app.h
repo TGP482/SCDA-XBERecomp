@@ -28,6 +28,7 @@ inline const char* RendererName(Renderer r) {
     if (r == Renderer::D3D11) return "Direct3D 11";
     return r == Renderer::Vulkan ? "Vulkan" : "Direct3D 12";
 }
+Renderer DefaultRenderer();  // Vulkan on Wine and Proton, Direct3D 12 where it runs, else Direct3D 11
 
 // what a player's controller port has plugged in: the keyboard and mouse, a controller, or both
 struct Port {
@@ -52,7 +53,7 @@ struct Settings {
     uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
-    Renderer renderer = Renderer::D3D12;
+    Renderer renderer = DefaultRenderer();
     uint32_t aniso = 0;              // 0 as the game asks
     uint32_t msaa = 0;               // samples a pixel of the scene, 0 off
     bool taa = false;                // temporal anti aliasing in place of MSAA, over the view before its post effects

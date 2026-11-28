@@ -124,7 +124,9 @@ public:
     bool Init(uint32_t width, uint32_t height) override {
         width_ = width;
         height_ = height;
-        return inner_->Init(width, height);
+        if (inner_->Init(width, height)) return true;
+        LOGE("Renderer: %s could not be started", app::RendererName(renderer_));
+        return StartOther(renderer_);
     }
 
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override {
@@ -194,7 +196,11 @@ public:
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
         last_present_ = id;
-        if (app::Get().renderer != renderer_) SwapRenderer();
+        if (inner_->Lost()) {
+            Recover();
+        } else if (app::Get().renderer != renderer_) {
+            SwapRenderer();
+        }
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -300,8 +306,44 @@ private:
             app::Save();
         }
         renderer_ = want;
+        Restarted();
+    }
+
+    // the first renderer in order that starts, skip aside; the settings then keep it
+    bool StartOther(app::Renderer skip) {
+        for (app::Renderer r : {app::Renderer::D3D12, app::Renderer::D3D11, app::Renderer::Vulkan}) {
+            if (r == skip) continue;
+            inner_.reset();
+            inner_ = CreateBackend(r);
+            if (!inner_->Init(width_, height_)) {
+                LOGE("Renderer: %s could not be started", app::RendererName(r));
+                continue;
+            }
+            LOGR("Renderer: %s in place of %s", app::RendererName(r), app::RendererName(skip));
+            renderer_ = r;
+            app::Get().renderer = r;
+            app::Save();
+            return true;
+        }
+        return false;
+    }
+
+    // the same renderer again only when none of the others starts
+    void Recover() {
+        app::Renderer lost = renderer_;
+        LOGE("Renderer: %s lost the GPU", app::RendererName(lost));
+        Wait(Submit(), WaitFor::Flush, nullptr);
+        if (!StartOther(lost)) {
+            inner_.reset();
+            inner_ = CreateBackend(lost);
+            if (!inner_->Init(width_, height_)) LOGE("Renderer: %s could not be started again", app::RendererName(lost));
+        }
+        Restarted();
+    }
+
+    // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
+    void Restarted() {
         if (!ramp_.empty()) inner_->SetGamma(ramp_.data());
-        // the new renderer starts without the old one's targets: nothing it holds is newer than guest memory
         written_.clear();
     }
 

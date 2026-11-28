@@ -283,6 +283,7 @@ public:
     void Occlusion(const State& s, const float p[kOcclusionParams]) override;
     void FilterShadows(const State& s, const float p[kShadowFilterParams]) override;
     void ApplyShadows(const State& s) override;
+    bool Lost() override { return dev_ && FAILED(dev_->GetDeviceRemovedReason()); }
 
 private:
     // Init, in order, each callee right after its caller

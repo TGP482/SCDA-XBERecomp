@@ -21,6 +21,7 @@
 #include "app/app.h"
 #include "audio/output.h"
 #include "core/log.h"
+#include "gpu/backend.h"
 
 namespace app {
 
@@ -81,6 +82,12 @@ void LoadGyro(const toml::table& t, gyro::Settings& g) {
 }
 
 }  // namespace
+
+// Wine and Proton run Vulkan natively and Direct3D through a translation layer
+Renderer DefaultRenderer() {
+    if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return Renderer::Vulkan;
+    return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
+}
 
 Settings& Get() {
     static Settings s;
