@@ -420,14 +420,14 @@ float Depth(int2 p) { return depth.Load(p, 0); }
 Texture2D<float> depth : register(t0);
 float Depth(int2 p) { return depth.Load(int3(p, 0)); }
 #endif
-Texture2D<float2> drawn : register(t1);
+Texture2D<float4> drawn : register(t1);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
     return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 // last frame's uv minus this one's, as the draws wrote it below kNoMotion; 2 where last frame's view can't see it
 float2 motion(float4 pos : SV_Position) : SV_Target {
-    float2 m = drawn.Load(int3(pos.xy, 0));
+    float2 m = drawn.Load(int3(pos.xy, 0)).xy;
     if (m.x < 16384) return m;
     float2 n = pos.xy * ndc.xy + ndc.zw;
     float z = (Depth(int2(pos.xy)) - zuv.x) * zuv.y;
@@ -438,6 +438,8 @@ float2 motion(float4 pos : SV_Position) : SV_Target {
 #ifdef MS
 float depth_one(float4 pos : SV_Position) : SV_Target { return Depth(int2(pos.xy)); }
 #endif
+// FSR's reactive mask: the sprites' cover
+float reactive(float4 pos : SV_Position) : SV_Target { return drawn.Load(int3(pos.xy, 0)).z; }
 )";
 
 // TAA: the scene blended into its history where its motion carries it back, the history clipped to the scene around
@@ -447,6 +449,7 @@ cbuffer P : register(b1) { float4 p0; };
 Texture2D scene : register(t0);
 Texture2D history : register(t1);
 Texture2D<float2> motion : register(t2);
+Texture2D<float4> drawn : register(t3);
 SamplerState ls : register(s0);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
@@ -502,8 +505,10 @@ float4 taa(float4 pos : SV_Position) : SV_Target {
     float out_by = max(v.x, max(v.y, v.z));
     if (out_by > 1) h = mean + (h - mean) / out_by;
     // weighted by inverse luma so bright specks don't flicker
+    // a sprite's cover takes the history away: it moves with nothing the motion knows
+    float keep = 1 - drawn.Load(int3(px, 0)).z;
     float wc = 0.1 / (1 + c.x);
-    float wh = 0.9 / (1 + h.x);
+    float wh = 0.9 * keep / (1 + h.x);
     return float4(rgb((c * wc + h * wh) / (wc + wh)), alpha);
 }
 )";

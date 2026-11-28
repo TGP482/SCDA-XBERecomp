@@ -269,9 +269,20 @@ std::string MotionHlsl(std::string s, bool vertex) {
     }
     const char* main = "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
     std::string with = std::string(kMotionPixel) +
-                       "float4 main(VOut i, bool front : SV_IsFrontFace, out float2 motion : SV_Target1)"
-                       " : SV_Target {\n    motion = Motion(i);\n";
+                       "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 motion : SV_Target1)"
+                       " : SV_Target {\n    motion = float4(Motion(i), 0, 0);\n";
     Replace(s, main, with);
+    return s;
+}
+
+// a sprite's cover in the drawn motion's blue, the most of any sprite kept by the pipeline's blend; capped at
+// 0.9 as AMD advises, so some history stays
+std::string ReactiveHlsl(std::string s, uint32_t kind) {
+    Replace(s, "float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n",
+            "float4 main(VOut i, bool front : SV_IsFrontFace, out float4 motion : SV_Target1) : SV_Target {\n");
+    std::string cover = kind == kReactiveAlpha ? "outc.a" : "max(outc.r, max(outc.g, outc.b))";
+    std::string scale = "outc.rgb = saturate(outc.rgb) * hdr.x;\n";
+    Replace(s, scale.c_str(), "motion = float4(0, 0, min(saturate(" + cover + "), 0.9), 0);\n" + scale);
     return s;
 }
 
@@ -899,7 +910,8 @@ std::string PixelHlsl(const PixelKey& k) {
     if (k.alphatest) body += "alphatest(outc.a);\n";
     body += "outc.rgb = saturate(outc.rgb) * hdr.x;\nreturn outc;\n}\n";
     s += body;
-    if (k.motion) return MotionHlsl(std::move(s), false);
+    if (k.motion == kWritesMotion) return MotionHlsl(std::move(s), false);
+    if (k.motion) return ReactiveHlsl(std::move(s), k.motion);
     return k.quad ? QuadHlsl(std::move(s)) : s;
 }
 

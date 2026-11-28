@@ -70,6 +70,7 @@ struct Frame {
     Image color;
     Image depth;
     Image motion;  // last frame's uv minus this frame's, jitter left out
+    Image reactive;  // how little history to keep, 0 to 1; none when null
     Image output;
     float near_plane = 0;
     float far_plane = 0;

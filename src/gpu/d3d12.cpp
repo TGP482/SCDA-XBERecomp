@@ -67,7 +67,8 @@ constexpr uint32_t kRtvCount = 1024;
 constexpr uint32_t kDsvCount = 256;
 // post pass views after the back buffers': bloom pair, exposure, ambient occlusion pair, SMAA's three, HDR10
 // output's frame and panel, the soft shadow targets, TAA's motion, history pair and the motion its draws wrote,
-// frame generation's two back buffers without the HUD and a multisampled view's depth as one sample
+// frame generation's two back buffers without the HUD, a multisampled view's depth as one sample, FSR's reactive
+// mask and the frame without the HUD tone mapped
 constexpr uint32_t kBloomRtv = 0;
 constexpr uint32_t kExposureRtv = 2;
 constexpr uint32_t kAoRtv = 3;
@@ -79,7 +80,9 @@ constexpr uint32_t kTaaRtv = 15;
 constexpr uint32_t kDrawnMotionRtv = 17;
 constexpr uint32_t kHudlessRtv = 18;
 constexpr uint32_t kDepthOneRtv = 20;
-constexpr uint32_t kPostRtvs = 21;
+constexpr uint32_t kReactiveRtv = 21;
+constexpr uint32_t kHudlessToneRtv = 22;
+constexpr uint32_t kPostRtvs = 23;
 D3D12_BLEND Blend(uint32_t v, bool alpha) {
     switch (v) {
         case 0: return D3D12_BLEND_ZERO;
@@ -219,8 +222,8 @@ struct SharpenInputs {
 
 // what a full screen pass reads at t0 to t2
 struct PostInputs {
-    ID3D12Resource* res[3];
-    DXGI_FORMAT fmt[3];
+    ID3D12Resource* res[4];
+    DXGI_FORMAT fmt[4];
 };
 
 // Shrink's settings past the source and the size
@@ -384,6 +387,8 @@ private:
     bool EnsureTaaTargets(const Target& rt);
     void BeginDrawnMotion();
     bool DrawMotion(Target& rt, Target& ds, const MotionView& view);
+    bool DrawReactive(uint32_t w, uint32_t h);
+    bool ToneHudless();
     bool ResolveTaa(Target& rt, bool reset);
     bool UpscaleScene(const State& s, Target& rt, Target& ds, bool reset);
     bool EnsureUpscaled(uint32_t w, uint32_t h);
@@ -629,10 +634,13 @@ private:
         SceneView view{};
         bool cleared = false;  // the drawn motion, this view
         MotionHistory draws;
+        std::unordered_set<uint64_t> surfaces;  // GeometryKey of the draws that wrote motion
         uint32_t motion_draws = 0;
         uint32_t matched = 0;
         ComPtr<ID3D12Resource> drawn;
         D3D12_RESOURCE_STATES drawn_state = {};
+        ComPtr<ID3D12Resource> reactive;  // FSR's, from the drawn motion's blue
+        D3D12_RESOURCE_STATES reactive_state = {};
         bool fresh = true;  // the history holds nothing yet
         float jitter[2] = {};
         uint32_t phase = 0;
@@ -648,6 +656,7 @@ private:
         DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     } taa_;
     bool motion_want_ = false;   // the draw writes motion when its target is the view's
+    uint32_t scene_output_ = 0;  // SceneOutput of the draw
     // FSR: the view is open and drawn at scene_scale_, upscaled into its output
     bool upscaling_ = false;
     // frame generation: its swap chain in use, the setting it was made for, the present last configured
@@ -665,6 +674,8 @@ private:
         D3D12_RESOURCE_STATES frame_state = {};
         uint64_t kept = ~0ull;
         bool hdr = false;  // over the HDR headroom, unlike the shown frame
+        ComPtr<ID3D12Resource> toned;  // frame tone mapped as the shown one
+        D3D12_RESOURCE_STATES toned_state = {};
         ComPtr<ID3D12Resource> out[2];
         D3D12_RESOURCE_STATES out_state[2] = {};
         uint32_t w = 0;
@@ -1368,7 +1379,7 @@ bool D3D12Backend::DrawPostPass(const char* entry, const PostTarget& out, const 
     uint32_t slot = AllocSrvSlots(4);
     for (int i = 0; i < 4; i++) {
         D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
-        ID3D12Resource* r = i < 3 ? in.res[i] : nullptr;
+        ID3D12Resource* r = in.res[i];
         sv.Format = r ? in.fmt[i] : kBgra;
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -1802,6 +1813,7 @@ void D3D12Backend::SceneBegin(const SceneView& v) {
     TaaJitter(taa_.phase++, uint32_t(std::ceil(kTaaPhases * ratio * ratio)), taa_.jitter);
     if (!taa_.jittered) taa_.jitter[0] = taa_.jitter[1] = 0;
     taa_.draws.Begin();
+    taa_.surfaces.clear();
     taa_.cleared = false;
     taa_.motion_draws = 0;
     taa_.matched = 0;
@@ -1860,7 +1872,8 @@ bool D3D12Backend::EnsureTaaTargets(const Target& rt) {
     taa_.fresh = true;
     taa_.cleared = false;
     bool ok = CreatePostTarget(taa_.motion, taa_.motion_state, kMotionFormat, rt.w, rt.h, kMotionRtv);
-    ok = ok && CreatePostTarget(taa_.drawn, taa_.drawn_state, kMotionFormat, rt.w, rt.h, kDrawnMotionRtv);
+    ok = ok && CreatePostTarget(taa_.drawn, taa_.drawn_state, kDrawnMotionFormat, rt.w, rt.h, kDrawnMotionRtv);
+    ok = ok && CreatePostTarget(taa_.reactive, taa_.reactive_state, kReactiveFormat, rt.w, rt.h, kReactiveRtv);
     for (int i = 0; i < 2 && ok; i++) {
         ok = CreatePostTarget(taa_.history[i], taa_.history_state[i], rt.fmt, rt.w, rt.h, kTaaRtv + i);
     }
@@ -1892,7 +1905,7 @@ bool D3D12Backend::DrawMotion(Target& rt, Target& ds, const MotionView& view) {
     Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(taa_.drawn.Get(), taa_.drawn_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(taa_.motion.Get(), taa_.motion_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PostInputs in{{ds.res.Get(), taa_.drawn.Get()}, {kDepthViewFormat, kMotionFormat}};
+    PostInputs in{{ds.res.Get(), taa_.drawn.Get()}, {kDepthViewFormat, kDrawnMotionFormat}};
     PostTarget out{PostRtv(kMotionRtv), kMotionFormat, rt.w, rt.h};
     bool ms = ds.samples > 1;
     if (!ms) return DrawPostPass("motion", out, in, c, {.hlsl = kMotionHlsl});
@@ -1904,6 +1917,18 @@ bool D3D12Backend::DrawMotion(Target& rt, Target& ds, const MotionView& view) {
     return DrawPostPass("depth_one", one, in, c, {.hlsl = ms_hlsl.c_str()});
 }
 
+// FSR's reactive mask from the drawn motion, left readable
+bool D3D12Backend::DrawReactive(uint32_t w, uint32_t h) {
+    Transition(taa_.drawn.Get(), taa_.drawn_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(taa_.reactive.Get(), taa_.reactive_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    PostInputs in{{nullptr, taa_.drawn.Get()}, {kDepthViewFormat, kDrawnMotionFormat}};
+    PostTarget out{PostRtv(kReactiveRtv), kReactiveFormat, w, h};
+    const float none[4] = {};
+    if (!DrawPostPass("reactive", out, in, none, {.hlsl = kMotionHlsl})) return false;
+    Transition(taa_.reactive.Get(), taa_.reactive_state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    return true;
+}
+
 // this frame's history from the scene over last frame's, sharpened back into the scene
 bool D3D12Backend::ResolveTaa(Target& rt, bool reset) {
     uint32_t prev = taa_.now;
@@ -1912,7 +1937,8 @@ bool D3D12Backend::ResolveTaa(Target& rt, bool reset) {
     Transition(taa_.history[prev].Get(), taa_.history_state[prev], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(taa_.motion.Get(), taa_.motion_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Transition(taa_.history[now].Get(), taa_.history_state[now], D3D12_RESOURCE_STATE_RENDER_TARGET);
-    PostInputs in{{rt.res.Get(), taa_.history[prev].Get(), taa_.motion.Get()}, {rt.fmt, rt.fmt, kMotionFormat}};
+    PostInputs in{{rt.res.Get(), taa_.history[prev].Get(), taa_.motion.Get(), taa_.drawn.Get()},
+                  {rt.fmt, rt.fmt, kMotionFormat, kDrawnMotionFormat}};
     PostTarget out{PostRtv(kTaaRtv + now), rt.fmt, rt.w, rt.h};
     const float p[4] = {taa_.jitter[0] / float(rt.w), taa_.jitter[1] / float(rt.h), reset ? 1.0f : 0.0f, 0};
     if (!DrawPostPass("taa", out, in, p, {.hlsl = kTaaHlsl})) return false;
@@ -2011,6 +2037,7 @@ bool D3D12Backend::UpscaleScene(const State& s, Target& rt, Target& ds, bool res
     fsr::Frame f = FsrFrame(rt, reset);
     f.depth = {ds.res.Get(), 0, ds.w, ds.h};
     f.output = {upscaled_.Get(), 0, out->w, out->h};
+    if (DrawReactive(rt.w, rt.h)) f.reactive = {taa_.reactive.Get(), 0, rt.w, rt.h};
     Transition(rt.res.Get(), rt.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     Transition(ds.res.Get(), ds.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
     Transition(taa_.motion.Get(), taa_.motion_state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
@@ -2220,9 +2247,10 @@ bool D3D12Backend::EnsureHudless() {
 // the frame kept before the HUD as the back buffer shows it, else the shown frame itself
 void D3D12Backend::DrawHudless(Target* t, ID3D12Resource* r, bool pillarbox) {
     uint32_t i = presents_ % 2;
-    // a frame still over the HDR headroom has no tone mapping to match the shown one
-    bool kept = t && hudless_.kept == presents_ && !hudless_.hdr;
-    if (kept) {
+    bool kept = t && hudless_.kept == presents_ && (!hudless_.hdr || ToneHudless());
+    if (kept && hudless_.hdr) {
+        r = hudless_.toned.Get();
+    } else if (kept) {
         Transition(hudless_.frame.Get(), hudless_.frame_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         r = hudless_.frame.Get();
     }
@@ -2231,6 +2259,29 @@ void D3D12Backend::DrawHudless(Target* t, ID3D12Resource* r, bool pillarbox) {
     if (!hdr_out_) DrawSdrFrame(t, r, pillarbox, rh, false);
     else if (EnsureOutTargets()) DrawHdrFrame(t, r, pillarbox, rh, false);
     Transition(hudless_.out[i].Get(), hudless_.out_state[i], D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+}
+
+// the kept frame tone mapped as Resolve did the shown one, with that frame's bloom and exposure
+bool D3D12Backend::ToneHudless() {
+    if (!bloom_[0] || !expo_) return false;
+    D3D12_RESOURCE_DESC d = hudless_.frame->GetDesc();
+    uint32_t w = uint32_t(d.Width);
+    uint32_t h = d.Height;
+    D3D12_RESOURCE_DESC have{};
+    if (hudless_.toned) have = hudless_.toned->GetDesc();
+    bool same = have.Width == d.Width && have.Height == d.Height && have.Format == d.Format;
+    if (!same && !CreatePostTarget(hudless_.toned, hudless_.toned_state, d.Format, w, h, kHudlessToneRtv)) {
+        return false;
+    }
+    Transition(hudless_.frame.Get(), hudless_.frame_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(bloom_[0].Get(), bloom_state_[0], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(expo_.Get(), expo_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(hudless_.toned.Get(), hudless_.toned_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    PostInputs in{{hudless_.frame.Get(), bloom_[0].Get(), expo_.Get()}, {d.Format, kBloomFormat, kExposureFormat}};
+    float pt[8] = {kHeadroom, kBloomStrength};
+    if (!DrawPostPass("tone", {PostRtv(kHudlessToneRtv), d.Format, w, h}, in, pt)) return false;
+    Transition(hudless_.toned.Get(), hudless_.toned_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    return true;
 }
 
 bool D3D12Backend::EnsureAoTargets(uint32_t w, uint32_t h) {
@@ -2495,11 +2546,19 @@ void D3D12Backend::FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps,
     d.PrimitiveTopologyType = TopologyType(k.topo);
     d.NumRenderTargets = k.has_rt;
     d.RTVFormats[0] = k.has_rt ? DXGI_FORMAT(k.rtfmt) : DXGI_FORMAT_UNKNOWN;
-    if (k.has_rt == 2) {
-        // TAA's drawn motion, written whole
+    if (k.has_rt >= 2) {
+        // TAA's drawn motion: written whole, or by a sprite its cover in blue, the most kept
+        d.NumRenderTargets = 2;
         d.BlendState.IndependentBlendEnable = TRUE;
-        d.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        d.RTVFormats[1] = kMotionFormat;
+        D3D12_RENDER_TARGET_BLEND_DESC& b = d.BlendState.RenderTarget[1];
+        b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        if (k.has_rt == 3) {
+            b.BlendEnable = TRUE;
+            b.SrcBlend = b.DestBlend = b.SrcBlendAlpha = b.DestBlendAlpha = D3D12_BLEND_ONE;
+            b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_MAX;
+            b.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_BLUE;
+        }
+        d.RTVFormats[1] = kDrawnMotionFormat;
     }
     d.DSVFormat = k.has_ds ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_UNKNOWN;
     d.SampleDesc.Count = std::max(k.msaa, 1u);
@@ -2886,8 +2945,9 @@ void D3D12Backend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t
         }
     }
     k.topo = uint32_t(a.topology);
-    // 2 with TAA's drawn motion beside the colour
-    k.has_rt = bound_rt_ ? (bound_motion_ ? 2 : 1) : 0;
+    // 2 with TAA's drawn motion beside the colour, 3 with a sprite's cover in it
+    uint32_t drawn = scene_output_ == kWritesMotion ? 2 : 3;
+    k.has_rt = bound_rt_ ? (bound_motion_ ? drawn : 1) : 0;
     k.has_ds = bound_ds_ != nullptr;
     k.rtfmt = bound_rt_ ? bound_rt_->fmt : 0;
     uint32_t samples = bound_rt_ ? bound_rt_->samples : bound_ds_->samples;
@@ -3022,13 +3082,20 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // was a buffer of its own, seconds of creating and then freeing them
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
     DrawShaders sh = ClassifyShaders(s, a, count);
-    motion_want_ = taa_.open && sh.prog && WritesMotion(s);
+    scene_output_ = taa_.open && sh.prog ? SceneOutput(s) : 0;
+    if (scene_output_) {
+        uint64_t geometry = GeometryKey(s, prim, start, count, indices);
+        if (scene_output_ == kWritesMotion) taa_.surfaces.insert(geometry);
+        // a pass blended over a surface already drawn moves with it, no sprite
+        else if (taa_.surfaces.count(geometry)) scene_output_ = 0;
+    }
+    motion_want_ = scene_output_ != 0;
     if (!BindTargets(s)) return;
     if (!EnterHdrForScene(s, a)) return;
 
     // vertex shader
     if (sh.prog) EnsureProgramHash(s);
-    sh.motion = bound_motion_;
+    sh.motion = bound_motion_ && scene_output_ == kWritesMotion;
     if (sh.motion) {
         sh.last = taa_.draws.Match(MotionSignature(s, prim, start, count, indices), s.vsc[0].data());
         taa_.motion_draws++;
@@ -3042,7 +3109,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     if (!BindStageTexturesAndTargets(s, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
     pk.quad = sh.quad;
-    pk.motion = sh.motion;
+    pk.motion = bound_motion_ ? scene_output_ : 0;
     sh.pkey = Hash(&pk, sizeof(pk));
     sh.ph = EnsurePixelShader(pk, sh.pkey);
 

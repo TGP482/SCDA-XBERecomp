@@ -936,9 +936,31 @@ bool WritesMotion(const State& s) {
     return depth && colour && !SimpleState(s, kMBlendEnable);
 }
 
+uint32_t SceneOutput(const State& s) {
+    // the console's D3DCMP_EQUAL and D3DBLEND_SRCALPHA
+    constexpr uint32_t kZEqual = 0x202;
+    constexpr uint32_t kSrcAlpha = 0x302;
+    if (WritesMotion(s)) return kWritesMotion;
+    // blended over the depth without writing it; EQUAL passes light a surface already drawn
+    bool sprite = s.rs[kRsZEnable] && !SimpleState(s, kMZWriteEnable) && SimpleState(s, kMBlendEnable) &&
+                  SimpleState(s, kMZFunc) != kZEqual;
+    if (!sprite) return 0;
+    return SimpleState(s, kMSrcBlend) == kSrcAlpha ? kReactiveAlpha : kReactiveColour;
+}
+
 uint64_t MotionSignature(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
-    uint64_t parts[8] = {s.vs->hash, uint64_t(uintptr_t(indices)), uint64_t(prim) << 32 | start, count, s.base_vertex};
+    // the indices' contents: the threaded backend hands each frame a fresh copy
+    uint64_t index_hash = indices ? Hash(indices, size_t(count) * 2) : 0;
+    uint64_t parts[8] = {s.vs->hash, index_hash, uint64_t(prim) << 32 | start, count, s.base_vertex};
     for (int i = 0; i < 3; i++) parts[5 + i] = uint64_t(s.streams[size_t(i)].vb) << 32 | s.streams[size_t(i)].stride;
+    return Hash(parts, sizeof(parts));
+}
+
+uint64_t GeometryKey(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    uint64_t index_hash = indices ? Hash(indices, size_t(count) * 2) : 0;
+    const auto& st = s.streams[0];
+    uint64_t parts[5] = {index_hash, uint64_t(prim) << 32 | start, count, s.base_vertex,
+                         uint64_t(st.vb) << 32 | st.stride};
     return Hash(parts, sizeof(parts));
 }
 

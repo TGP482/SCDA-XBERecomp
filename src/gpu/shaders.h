@@ -35,8 +35,15 @@ struct PixelKey {
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
     uint32_t alphatest = 0;  // alpha test on: only then may the shader discard, which turns off early depth tests
-    uint32_t motion = 0;     // writes TAA's motion at SV_Target1, see MotionHlsl
+    uint32_t motion = 0;     // what a scene draw writes at SV_Target1: kWritesMotion or a reactive kind
     bool operator==(const PixelKey& o) const;
+};
+
+// PixelKey::motion: a scene draw's motion (MotionHlsl), or how much of the pixel a sprite covers (ReactiveHlsl)
+enum : uint32_t {
+    kWritesMotion = 1,
+    kReactiveAlpha = 2,   // blended by its alpha
+    kReactiveColour = 3,  // added as bright as it is
 };
 
 uint64_t Hash(const void* p, size_t n, uint64_t h = 1469598103934665603ull);

@@ -302,6 +302,9 @@ RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h);
 // TAA
 constexpr uint32_t kTaaPhases = 8;  // jitter positions before they repeat, per output pixel a view pixel covers
 constexpr DXGI_FORMAT kMotionFormat = DXGI_FORMAT_R16G16_FLOAT;
+// the motion the draws wrote, the sprites' cover in blue
+constexpr DXGI_FORMAT kDrawnMotionFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr DXGI_FORMAT kReactiveFormat = DXGI_FORMAT_R8_UNORM;
 constexpr uint32_t kMotionConstants = 24;
 // phase i of phases' jitter in pixels, -0.5 to 0.5 on each axis
 void TaaJitter(uint32_t i, uint32_t phases, float out[2]);
@@ -324,8 +327,12 @@ constexpr float kNoMotion = 32768;  // the drawn motion's clear and an unmatched
 constexpr uint32_t kVsConstantFloats = 192 * 4;
 // a draw that writes TAA's motion: depth written, colour unblended
 bool WritesMotion(const State& s);
+// what a scene draw writes beside its colour, PixelKey::motion: its motion, a sprite's cover, else 0
+uint32_t SceneOutput(const State& s);
 // a draw of the same mesh and vertex program each frame
 uint64_t MotionSignature(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices);
+// a draw's mesh alone: the passes layered over a surface share it
+uint64_t GeometryKey(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices);
 // last frame's draws that wrote motion, to match this frame's to: of the same signature, the nearest constants
 class MotionHistory {
 public:

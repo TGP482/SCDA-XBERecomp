@@ -229,6 +229,7 @@ bool Upscale(ID3D12GraphicsCommandList* cl, const Frame& f) {
     d.depth = Resource(f.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     d.motionVectors = Resource(f.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     d.output = Resource(f.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (f.reactive.res) d.reactive = Resource(f.reactive, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     d.jitterOffset = {f.jitter[0], f.jitter[1]};
     d.motionVectorScale = {float(f.color.w), float(f.color.h)};
     d.renderSize = {f.color.w, f.color.h};
