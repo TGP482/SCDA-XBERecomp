@@ -2003,10 +2003,12 @@ uint64_t D3D12Backend::SlotKey(uint32_t data, bool depth, uint32_t gw, uint32_t 
 void D3D12Backend::ClearSceneTarget(Target& t) {
     if (std::exchange(t.scene_cleared, presents_) == presents_) return;
     if (t.depth) {
+        Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_DEPTH_WRITE);
         cl_->ClearDepthStencilView(Cpu(dsv_heap_.Get(), t.view, dsv_inc_),
                                    D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1, 0, 0, nullptr);
         return;
     }
+    Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const float black[4] = {0, 0, 0, 0};
     cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), t.view, rtv_inc_), black, 0, nullptr);
 }
@@ -3190,7 +3192,10 @@ void D3D12Backend::Clear(const State& s, uint32_t count, const uint8_t* rects, u
     std::vector<D3D12_RECT> rs;
     ClearArgs c{.count = count, .rects = rects, .flags = flags, .color = color, .z = z, .stencil = stencil};
     for (Target* t : {rt, ds}) {
-        if (t) ClearTarget(*t, s, c, rs);
+        if (!t) continue;
+        // the view's own wiped first, so the game's clear holds (the heat haze's neutral offsets)
+        if (t->scene) ClearSceneTarget(*t);
+        ClearTarget(*t, s, c, rs);
     }
 }
 

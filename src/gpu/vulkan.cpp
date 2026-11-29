@@ -3782,7 +3782,10 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
     std::vector<RECT> rs;
     ClearArgs c{.count = count, .rects = rects, .flags = flags, .color = color, .z = z, .stencil = stencil};
     for (Target* t : {rt, ds}) {
-        if (t) ClearTarget(*t, s, c, rs);
+        if (!t) continue;
+        // the view's own wiped first, so the game's clear holds (the heat haze's neutral offsets)
+        if (t->scene) ClearSceneTarget(*t);
+        ClearTarget(*t, s, c, rs);
     }
 }
 
