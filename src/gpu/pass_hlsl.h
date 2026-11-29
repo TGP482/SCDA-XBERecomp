@@ -102,9 +102,10 @@ O vs(uint id : SV_VertexID) {
 }
 static const float3 kLum = float3(0.2126, 0.7152, 0.0722);
 static const float3x3 k709To2020 = {0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956};
-// gamma 2.2 as SDR monitors show it; sRGB's linear toe lifts the darks
+// gamma 2.2 as SDR monitors show it; sRGB's linear toe lifts the darks, Windows decodes SDR with it (p0.z)
 float3 to_linear(float3 c) {
-    return pow(c, 2.2);
+    if (p0.z <= 0) return pow(c, 2.2);
+    return lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
 }
 // inverse Reinhard on luminance so hues keep: the brighter, the more it gains, white reaches most
 float3 expand(float3 c, float most) {
@@ -114,7 +115,7 @@ float3 pq(float3 nits) {
     float3 y = pow(saturate(nits / 10000), 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * y) / (1 + 18.6875 * y), 78.84375);
 }
-// p0: SDR white nits, peak nits
+// p0: SDR white nits, peak nits, SDR output
 float4 hdr10(O i) : SV_Target {
     int3 px = int3(i.p.xy, 0);
     float3 f = min(expand(to_linear(frame.Load(px).rgb), max(p0.y / p0.x, 1)) * p0.x, p0.y);

@@ -58,6 +58,9 @@ VkFramebuffer         s_uiCompositionFramebuffers[c_uiCompositionRingBufferSize]
 
 void releaseUiBlitGpuResources(const VkAllocationCallbacks* pAllocator)
 {
+    if (s_uiCompositionDevice == VK_NULL_HANDLE)
+        return;
+
     vkDestroyDescriptorPool(s_uiCompositionDevice, s_uiCompositionDescriptorPool, pAllocator);
     s_uiCompositionDescriptorPool = VK_NULL_HANDLE;
 
@@ -89,6 +92,8 @@ void releaseUiBlitGpuResources(const VkAllocationCallbacks* pAllocator)
         vkDestroyFramebuffer(s_uiCompositionDevice, s_uiCompositionFramebuffers[i], pAllocator);
         s_uiCompositionFramebuffers[i] = VK_NULL_HANDLE;
     }
+    s_uiCompositionAttachmentFormat = VK_FORMAT_UNDEFINED;
+    s_uiCompositionDevice = VK_NULL_HANDLE;
 }
 
 void DestroyUiCompositionPipeline(VkDevice device, const VkAllocationCallbacks* pAllocator)
@@ -394,15 +399,8 @@ FfxErrorCodes verifyUiBlitGpuResources(VkDevice device, VkFormat fmt, const VkAl
 
     if (s_uiCompositionDevice != device)
     {
-        if (s_uiCompositionDevice != VK_NULL_HANDLE)
-        {
-            // new device
-            releaseUiBlitGpuResources(pAllocator);
-        }
-        else
-        {
-            s_uiCompositionDevice = device;
-        }
+        releaseUiBlitGpuResources(pAllocator);
+        s_uiCompositionDevice = device;
     }
 
     VkResult res = VK_SUCCESS;

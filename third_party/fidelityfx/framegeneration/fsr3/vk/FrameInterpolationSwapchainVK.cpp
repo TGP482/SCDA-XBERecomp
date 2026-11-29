@@ -1589,6 +1589,8 @@ void FrameInterpolationSwapChainVK::destroySwapchain(VkDevice device, const VkAl
     if (device == VK_NULL_HANDLE)
         return;
 
+    releaseUiBlitGpuResources(pAllocator);
+
     auto destroySemaphore = [device, pAllocator](VkSemaphore& semaphore) {
         vkDestroySemaphore(device, semaphore, pAllocator);
         semaphore = VK_NULL_HANDLE;

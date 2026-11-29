@@ -30,5 +30,8 @@ VkPipelineStageFlags getVKPipelineStageFlagsFromResourceState(FfxApiResourceStat
 VkImageLayout        getVKImageLayoutFromResourceState(FfxApiResourceState state);
 VkFormat             ffxGetVkFormatFromSurfaceFormat(FfxApiSurfaceFormat fmt);
 
+// the UI composition objects outlive the swap chain, so they go before its device does
+void releaseUiBlitGpuResources(const VkAllocationCallbacks* pAllocator);
+
 FFX_API ffxReturnCode_t ffxFrameInterpolationUiComposition(ffxCallbackDescFrameGenerationPresent* params, void* unusedUserCtx);
 

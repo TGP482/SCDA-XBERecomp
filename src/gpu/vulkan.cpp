@@ -3920,7 +3920,8 @@ void VulkanBackend::ResizeSwap() {
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 0));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 0));
     bool vsync = app::Get().vsync;
-    bool hdr = hdr_display_ && app::Get().hdr_output && hdr_ok_;
+    // Windows HDR on: HDR10 either way, SDR is encoded as Windows shows it rather than left to the driver
+    bool hdr = hdr_display_ && hdr_ok_;
     minimized_ = !w || !h;
     if (minimized_) return;
     bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr == hdr_want_;
@@ -4158,7 +4159,9 @@ void VulkanBackend::DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb, bool 
     SetBlitTarget(out_[1]);
     if (ui) RenderUi();
     PostInputs in{{&out_[0], &out_[1], nullptr}};
-    float p[8] = {paper_nits_, peak_nits_, 0, 0};
+    bool sdr = !app::Get().hdr_output;
+    float peak = sdr ? paper_nits_ : peak_nits_;
+    float p[8] = {paper_nits_, peak, sdr ? 1.0f : 0.0f, 0};
     DrawPostPass("hdr10", bb, in, p, {.hlsl = kHdrHlsl});
 }
 
