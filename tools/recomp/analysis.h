@@ -20,7 +20,6 @@ struct Config {
     std::map<uint32_t, std::string> functions;  // extra entry points
     // names the host binds to: functions it replaces and data it reads; 0 = not in this image
     std::map<std::string, uint32_t> symbols, data;
-    std::set<uint32_t> no_gap_fill;             // section starts to skip in gap fill
     std::vector<std::pair<uint32_t, uint32_t>> data_ranges;  // data inside code sections
     bool gap_fill = true;
     bool pointer_seeds = true;

@@ -31,13 +31,11 @@ const char* kModes[] = {"fullscreen", "windowed", "borderless"};
 // by Renderer
 const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};
 
-// scda.toml before the renderer key had direct3d = 11 or 12
 Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
     std::string name = t["renderer"].value_or(std::string());
     for (uint32_t i = 0; i < std::size(kRenderers); i++) {
         if (name == kRenderers[i]) return Renderer(i);
     }
-    if (auto old = t["direct3d"].value<int64_t>()) return *old == 11 ? Renderer::D3D11 : Renderer::D3D12;
     return fallback;
 }
 
