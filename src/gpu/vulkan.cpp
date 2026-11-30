@@ -732,7 +732,7 @@ private:
     void PrepareGeneration(Target& rt, Target& ds, bool reset);
     void ConfigureGeneration(bool enabled, uint32_t render_w, uint32_t render_h);
     bool EnsureHudless();
-    void DrawHudless(Target* t, VkImageView r, bool pillarbox);
+    void DrawHudLayer(Target* t, VkImageView r, bool pillarbox);
     bool ToneHudless();
 
     // targets
@@ -810,6 +810,7 @@ private:
     void DrawFrame(Target* t, bool pillarbox, uint32_t index);
     VkImageView PrepareShownFrame(Target* t);
     // ui: the F10 panel over it, which the frame without the HUD leaves out
+    void DrawOutput(VkImageView r, bool pillarbox, Image& out, bool ui = true);
     void DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui = true);
     bool EnsureOutTargets();
     void DrawHdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui = true);
@@ -947,14 +948,17 @@ private:
     uint32_t fg_acquire_index_ = 0;
     fsr::VulkanSwapChain fg_;
     Image depth_one_;  // a multisampled view's depth at its first sample
-    // the view's output as its post effects left it, then a back buffer of it each present
+    // the view's output as its post effects left it, then at the back buffer's size the frame as shown, without the
+    // HUD and the HUD alone
     struct Hudless {
         Image frame;
         DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
         uint64_t kept = ~0ull;
         bool hdr = false;  // over the HDR headroom, unlike the shown frame
         Image toned;       // frame tone mapped as the shown one
-        Image out[2];
+        Image shown;
+        Image bare;
+        Image layer;
         uint64_t used = ~0ull;
     } hudless_;
     uint32_t shadow_res_ = 0;  // app::Settings::shadow_resolution the targets were made for
@@ -1137,7 +1141,7 @@ VulkanBackend::~VulkanBackend() {
         for (Image* i : {&out_[0], &out_[1], &bloom_[0], &bloom_[1], &expo_, &smaa_[0], &smaa_[1], &smaa_[2],
                          &smaa_lut_[0], &smaa_lut_[1], &ao_[0], &ao_[1], &taa_.drawn, &taa_.motion,
                          &taa_.reactive, &taa_.history[0], &taa_.history[1], &fsr_in_, &upscaled_, &depth_one_,
-                         &hudless_.frame, &hudless_.toned, &hudless_.out[0], &hudless_.out[1]}) {
+                         &hudless_.frame, &hudless_.toned, &hudless_.shown, &hudless_.bare, &hudless_.layer}) {
             DestroyImage(*i);
         }
         for (Image& i : soft_) DestroyImage(i);
@@ -2799,11 +2803,8 @@ void VulkanBackend::ConfigureGeneration(bool enabled, uint32_t render_w, uint32_
     g.h = bb_h_;
     g.format = uint32_t(swap_format_);
     g.hdr = hdr_out_;
-    if (enabled && EnsureHudless()) {
-        g.hudless_image = hudless_.out[presents_ % 2].image;
-        hudless_.used = presents_;
-    }
-    fsr::Configure(g);
+    if (enabled && EnsureHudless()) g.hud_image = hudless_.layer.image;
+    if (fsr::Configure(g)) hudless_.used = presents_;
 }
 
 // the view's output as its post effects left it, before the HUD draws over it
@@ -2832,31 +2833,30 @@ void VulkanBackend::HudBegin(const State& s) {
 // the back buffer's size and format, made again when they change
 bool VulkanBackend::EnsureHudless() {
     DXGI_FORMAT format = hdr_out_ ? kHdr10Format : kBgra;
-    const Image& first = hudless_.out[0];
-    if (first.image && first.w == bb_w_ && first.h == bb_h_ && first.format == Vk(format)) return true;
-    for (Image& out : hudless_.out) {
-        if (CreatePostImage(out, format, bb_w_, bb_h_)) continue;
-        LOGE("vulkan: no %ux%u back buffer without the HUD", bb_w_, bb_h_);
+    const Image& layer = hudless_.layer;
+    if (layer.image && layer.w == bb_w_ && layer.h == bb_h_ && layer.format == Vk(format)) return true;
+    for (Image* out : {&hudless_.shown, &hudless_.bare, &hudless_.layer}) {
+        if (CreatePostImage(*out, format, bb_w_, bb_h_)) continue;
+        LOGE("vulkan: no %ux%u HUD layer", bb_w_, bb_h_);
         return false;
     }
     return true;
 }
 
-// the frame kept before the HUD as the back buffer shows it, else the shown frame itself
-void VulkanBackend::DrawHudless(Target* t, VkImageView r, bool pillarbox) {
-    Image& out = hudless_.out[presents_ % 2];
+// the frame as shown, then the frame kept before the HUD (else the shown one again) as the back buffer gets it, then
+// the HUD alone where the two differ
+void VulkanBackend::DrawHudLayer(Target* t, VkImageView r, bool pillarbox) {
+    DrawOutput(r, pillarbox, hudless_.shown);
     bool kept = t && hudless_.kept == presents_ && (!hudless_.hdr || ToneHudless());
-    Image& shown = hudless_.hdr ? hudless_.toned : hudless_.frame;
+    Image& before = hudless_.hdr ? hudless_.toned : hudless_.frame;
     if (kept) {
-        Transition(shown, kReadOnly);
-        r = shown.view;
+        Transition(before, kReadOnly);
+        r = before.view;
     }
-    if (hdr_out_ && EnsureOutTargets()) {
-        DrawHdrFrame(r, pillarbox, out, false);
-    } else {
-        DrawSdrFrame(r, pillarbox, out, false);
-    }
-    Transition(out, kShaderRead);
+    DrawOutput(r, pillarbox, hudless_.bare, false);
+    const float none[4] = {};
+    DrawPostPass("hud_layer", hudless_.layer, {{&hudless_.shown, &hudless_.bare}}, none, {.hlsl = kHudLayerHlsl});
+    Transition(hudless_.layer, kShaderRead);
 }
 
 // the kept frame tone mapped as Resolve did the shown one, with that frame's bloom and exposure
@@ -4121,17 +4121,30 @@ void VulkanBackend::RenderUi() {
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), Cmd());
 }
 
+// with frame generation's HUD layer the back buffer goes without the HUD, its swap chain lays the layer over it
 void VulkanBackend::DrawFrame(Target* t, bool pillarbox, uint32_t index) {
     VkImageView r = PrepareShownFrame(t);
     Image& bb = swap_images_[index];
     bb.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (hdr_out_ && EnsureOutTargets()) {
-        DrawHdrFrame(r, pillarbox, bb);
+    if (generation_swap_ && hudless_.used == presents_) {
+        DrawHudLayer(t, r, pillarbox);
+        Transition(hudless_.bare, kCopySource);
+        Transition(bb, kCopyDest);
+        VkImageSubresourceLayers layer{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        VkImageCopy c{layer, {0, 0, 0}, layer, {0, 0, 0}, {bb_w_, bb_h_, 1}};
+        vkCmdCopyImage(Cmd(), hudless_.bare.image, kCopySource, bb.image, kCopyDest, 1, &c);
     } else {
-        DrawSdrFrame(r, pillarbox, bb);
+        DrawOutput(r, pillarbox, bb);
     }
     Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    if (generation_swap_ && hudless_.used == presents_) DrawHudless(t, r, pillarbox);
+}
+
+void VulkanBackend::DrawOutput(VkImageView r, bool pillarbox, Image& out, bool ui) {
+    if (hdr_out_ && EnsureOutTargets()) {
+        DrawHdrFrame(r, pillarbox, out, ui);
+    } else {
+        DrawSdrFrame(r, pillarbox, out, ui);
+    }
 }
 
 void VulkanBackend::DrawSdrFrame(VkImageView r, bool pillarbox, Image& bb, bool ui) {

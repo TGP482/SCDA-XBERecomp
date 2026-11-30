@@ -67,8 +67,8 @@ constexpr uint32_t kRtvCount = 1024;
 constexpr uint32_t kDsvCount = 256;
 // post pass views after the back buffers': bloom pair, exposure, ambient occlusion pair, SMAA's three, HDR10
 // output's frame and panel, the soft shadow targets, TAA's motion, history pair and the motion its draws wrote,
-// frame generation's two back buffers without the HUD, a multisampled view's depth as one sample, FSR's reactive
-// mask and the frame without the HUD tone mapped
+// frame generation's frame as shown and without the HUD, a multisampled view's depth as one sample, FSR's reactive
+// mask, the frame without the HUD tone mapped and the HUD alone
 constexpr uint32_t kBloomRtv = 0;
 constexpr uint32_t kExposureRtv = 2;
 constexpr uint32_t kAoRtv = 3;
@@ -78,11 +78,13 @@ constexpr uint32_t kSoftShadowRtv = 10;
 constexpr uint32_t kMotionRtv = 14;
 constexpr uint32_t kTaaRtv = 15;
 constexpr uint32_t kDrawnMotionRtv = 17;
-constexpr uint32_t kHudlessRtv = 18;
+constexpr uint32_t kHudShownRtv = 18;
+constexpr uint32_t kHudlessRtv = 19;
 constexpr uint32_t kDepthOneRtv = 20;
 constexpr uint32_t kReactiveRtv = 21;
 constexpr uint32_t kHudlessToneRtv = 22;
-constexpr uint32_t kPostRtvs = 23;
+constexpr uint32_t kHudLayerRtv = 23;
+constexpr uint32_t kPostRtvs = 24;
 D3D12_BLEND Blend(uint32_t v, bool alpha) {
     switch (v) {
         case 0: return D3D12_BLEND_ZERO;
@@ -405,7 +407,7 @@ private:
     void ConfigureGeneration(bool enabled, uint32_t render_w, uint32_t render_h);
     void HudBegin(const State& s) override;
     bool EnsureHudless();
-    void DrawHudless(Target* t, ID3D12Resource* r, bool pillarbox);
+    void DrawHudLayer(Target* t, ID3D12Resource* r, bool pillarbox);
     // FSR: the render scale of every target but the view's, and of the view's
     bool Fsr() const { return kStory && app::Get().fsr && fsr::Upscaling(); }
     float BaseScale() const;
@@ -472,6 +474,7 @@ private:
     void DrawFrame(Target* t, bool pillarbox, uint32_t bi);
     ID3D12Resource* PrepareShownFrame(Target* t);
     // ui: the F10 panel over it, which the frame without the HUD leaves out
+    void DrawOutput(Target* t, ID3D12Resource* r, bool pillarbox, D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool ui = true);
     void DrawSdrFrame(Target* t, ID3D12Resource* r, bool pillarbox, D3D12_CPU_DESCRIPTOR_HANDLE bb, bool ui = true);
     bool EnsureOutTargets();
     void DrawHdrFrame(Target* t, ID3D12Resource* r, bool pillarbox, D3D12_CPU_DESCRIPTOR_HANDLE bb, bool ui = true);
@@ -669,7 +672,8 @@ private:
     D3D12_RESOURCE_STATES depth_one_state_ = {};
     uint32_t depth_one_w_ = 0;
     uint32_t depth_one_h_ = 0;
-    // the view's output as its post effects left it, then a back buffer of it each present
+    // the view's output as its post effects left it, then at the back buffer's size the frame as shown, without the
+    // HUD and the HUD alone
     struct Hudless {
         ComPtr<ID3D12Resource> frame;
         D3D12_RESOURCE_STATES frame_state = {};
@@ -677,8 +681,12 @@ private:
         bool hdr = false;  // over the HDR headroom, unlike the shown frame
         ComPtr<ID3D12Resource> toned;  // frame tone mapped as the shown one
         D3D12_RESOURCE_STATES toned_state = {};
-        ComPtr<ID3D12Resource> out[2];
-        D3D12_RESOURCE_STATES out_state[2] = {};
+        ComPtr<ID3D12Resource> shown;
+        D3D12_RESOURCE_STATES shown_state = {};
+        ComPtr<ID3D12Resource> bare;
+        D3D12_RESOURCE_STATES bare_state = {};
+        ComPtr<ID3D12Resource> layer;
+        D3D12_RESOURCE_STATES layer_state = {};
         uint32_t w = 0;
         uint32_t h = 0;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -2186,11 +2194,8 @@ void D3D12Backend::ConfigureGeneration(bool enabled, uint32_t render_w, uint32_t
     g.h = bb_h_;
     g.format = hdr_out_ ? kHdr10Format : kBgra;
     g.hdr = hdr_out_;
-    if (enabled && EnsureHudless()) {
-        g.hudless = hudless_.out[presents_ % 2].Get();
-        hudless_.used = presents_;
-    }
-    fsr::Configure(g);
+    if (enabled && EnsureHudless()) g.hud = hudless_.layer.Get();
+    if (fsr::Configure(g)) hudless_.used = presents_;
 }
 
 // the view's output as its post effects left it, before the HUD draws over it
@@ -2234,13 +2239,14 @@ void D3D12Backend::HudBegin(const State& s) {
 // the back buffer's size and format, made again when they change
 bool D3D12Backend::EnsureHudless() {
     DXGI_FORMAT format = hdr_out_ ? kHdr10Format : kBgra;
-    if (hudless_.out[0] && hudless_.w == bb_w_ && hudless_.h == bb_h_ && hudless_.format == format) return true;
+    if (hudless_.layer && hudless_.w == bb_w_ && hudless_.h == bb_h_ && hudless_.format == format) return true;
     hudless_.w = 0;
-    for (int i = 0; i < 2; i++) {
-        if (!CreatePostTarget(hudless_.out[i], hudless_.out_state[i], format, bb_w_, bb_h_, kHudlessRtv + i)) {
-            LOGE("d3d12: no %ux%u back buffer without the HUD", bb_w_, bb_h_);
-            return false;
-        }
+    bool ok = CreatePostTarget(hudless_.shown, hudless_.shown_state, format, bb_w_, bb_h_, kHudShownRtv);
+    ok = ok && CreatePostTarget(hudless_.bare, hudless_.bare_state, format, bb_w_, bb_h_, kHudlessRtv);
+    ok = ok && CreatePostTarget(hudless_.layer, hudless_.layer_state, format, bb_w_, bb_h_, kHudLayerRtv);
+    if (!ok) {
+        LOGE("d3d12: no %ux%u HUD layer", bb_w_, bb_h_);
+        return false;
     }
     hudless_.w = bb_w_;
     hudless_.h = bb_h_;
@@ -2248,9 +2254,11 @@ bool D3D12Backend::EnsureHudless() {
     return true;
 }
 
-// the frame kept before the HUD as the back buffer shows it, else the shown frame itself
-void D3D12Backend::DrawHudless(Target* t, ID3D12Resource* r, bool pillarbox) {
-    uint32_t i = presents_ % 2;
+// the frame as shown, then the frame kept before the HUD (else the shown one again) as the back buffer gets it, then
+// the HUD alone where the two differ
+void D3D12Backend::DrawHudLayer(Target* t, ID3D12Resource* r, bool pillarbox) {
+    Transition(hudless_.shown.Get(), hudless_.shown_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    DrawOutput(t, r, pillarbox, PostRtv(kHudShownRtv));
     bool kept = t && hudless_.kept == presents_ && (!hudless_.hdr || ToneHudless());
     if (kept && hudless_.hdr) {
         r = hudless_.toned.Get();
@@ -2258,11 +2266,16 @@ void D3D12Backend::DrawHudless(Target* t, ID3D12Resource* r, bool pillarbox) {
         Transition(hudless_.frame.Get(), hudless_.frame_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         r = hudless_.frame.Get();
     }
-    Transition(hudless_.out[i].Get(), hudless_.out_state[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rh = PostRtv(kHudlessRtv + i);
-    if (!hdr_out_) DrawSdrFrame(t, r, pillarbox, rh, false);
-    else if (EnsureOutTargets()) DrawHdrFrame(t, r, pillarbox, rh, false);
-    Transition(hudless_.out[i].Get(), hudless_.out_state[i], D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Transition(hudless_.bare.Get(), hudless_.bare_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    DrawOutput(t, r, pillarbox, PostRtv(kHudlessRtv), false);
+    Transition(hudless_.shown.Get(), hudless_.shown_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(hudless_.bare.Get(), hudless_.bare_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Transition(hudless_.layer.Get(), hudless_.layer_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    DXGI_FORMAT f = hudless_.format;
+    PostInputs in{{hudless_.shown.Get(), hudless_.bare.Get(), nullptr}, {f, f, f}};
+    const float none[4] = {};
+    DrawPostPass("hud_layer", {PostRtv(kHudLayerRtv), f, bb_w_, bb_h_}, in, none, {.hlsl = kHudLayerHlsl});
+    Transition(hudless_.layer.Get(), hudless_.layer_state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 }
 
 // the kept frame tone mapped as Resolve did the shown one, with that frame's bloom and exposure
@@ -3430,16 +3443,27 @@ void D3D12Backend::RenderUi() {
     Begin();  // ImGui left its heap and root signature bound
 }
 
+// with frame generation's HUD layer the back buffer goes without the HUD, its swap chain lays the layer over it
 void D3D12Backend::DrawFrame(Target* t, bool pillarbox, uint32_t bi) {
     D3D12_RESOURCE_STATES bs = D3D12_RESOURCE_STATE_PRESENT;
     ID3D12Resource* r = PrepareShownFrame(t);
-    Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_);
-    // without its targets an HDR10 back buffer stays black: the SDR pipelines don't match its format
-    if (!hdr_out_) DrawSdrFrame(t, r, pillarbox, rh);
-    else if (EnsureOutTargets()) DrawHdrFrame(t, r, pillarbox, rh);
-    Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
-    if (generation_swap_ && hudless_.used == presents_) DrawHudless(t, r, pillarbox);
+    ID3D12Resource* bb = bb_[bi].Get();
+    if (generation_swap_ && hudless_.used == presents_) {
+        DrawHudLayer(t, r, pillarbox);
+        Transition(hudless_.bare.Get(), hudless_.bare_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Transition(bb, bs, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl_->CopyResource(bb, hudless_.bare.Get());
+    } else {
+        Transition(bb, bs, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        DrawOutput(t, r, pillarbox, Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_));
+    }
+    Transition(bb, bs, D3D12_RESOURCE_STATE_PRESENT);
+}
+
+// without its targets an HDR10 back buffer stays black: the SDR pipelines don't match its format
+void D3D12Backend::DrawOutput(Target* t, ID3D12Resource* r, bool pillarbox, D3D12_CPU_DESCRIPTOR_HANDLE rtv, bool ui) {
+    if (!hdr_out_) DrawSdrFrame(t, r, pillarbox, rtv, ui);
+    else if (EnsureOutTargets()) DrawHdrFrame(t, r, pillarbox, rtv, ui);
 }
 
 void D3D12Backend::DrawSdrFrame(Target* t, ID3D12Resource* r, bool pillarbox, D3D12_CPU_DESCRIPTOR_HANDLE bb,

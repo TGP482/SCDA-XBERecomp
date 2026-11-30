@@ -19,6 +19,8 @@ FfxApiResource Resource(const Image& i, uint32_t state, bool uav);
 uint32_t SurfaceFormat(uint32_t vk_format);
 // the frame generation swap chain's context, made from no swap chain, and its functions
 bool CreateSwapChain(ffxContext& ctx, const VkSwapchainCreateInfoKHR& info, VulkanSwapChain& sc, VkSwapchainKHR& out);
+// the layer the swap chain lays over every frame it shows, none when ui is empty
+ffxReturnCode_t RegisterUi(ffxContext& swap, const FfxApiResource& ui, uint32_t flags);
 // the Vulkan swap chain's provider, built under a name of its own (CMakeLists.txt)
 ffxProvider* SwapChainProvider();
 

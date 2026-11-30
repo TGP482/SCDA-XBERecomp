@@ -72,4 +72,12 @@ bool CreateSwapChain(ffxContext& ctx, const VkSwapchainCreateInfoKHR& info, Vulk
     return true;
 }
 
+ffxReturnCode_t RegisterUi(ffxContext& swap, const FfxApiResource& ui, uint32_t flags) {
+    ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceVK d{};
+    d.header.type = FFX_API_CONFIGURE_DESC_TYPE_FGSWAPCHAIN_REGISTERUIRESOURCE_VK;
+    d.uiResource = ui;
+    d.flags = flags;
+    return ffxConfigure(&swap, &d.header);
+}
+
 }  // namespace fsr::vulkan

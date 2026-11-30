@@ -148,13 +148,9 @@ bool EnsureGeneration(const Generation& g) {
     uint32_t render_h = std::max(g.h, g.render_h);
     Destroy(g_generate);
     Backend backend;
-    ffxCreateContextDescFrameGenerationHudless hudless{};
-    hudless.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS;
-    hudless.header.pNext = backend.Header();
-    hudless.hudlessBackBufferFormat = SurfaceFormat(g.format);
     ffxCreateContextDescFrameGenerationVersion version{};
     version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
-    version.header.pNext = &hudless.header;
+    version.header.pNext = backend.Header();
     version.version = FFX_FRAMEGENERATION_VERSION;
     ffxCreateContextDescFrameGeneration d{};
     d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
@@ -272,6 +268,50 @@ void PrepareOn(void* cmd, const Frame& f) {
     if (r != FFX_API_RETURN_OK && !std::exchange(logged, true)) LOGE("FSR: generation inputs failed (result %u)", r);
 }
 
+// the frame's HUD over every frame the swap chain shows, real and generated, or none
+bool RegisterHud(const Generation& g, bool on) {
+    FfxApiResource hud{};
+    uint32_t flags = 0;
+    if (on) {
+        const Image layer{g.hud, g_vulkan ? g.format : 0, g.w, g.h, g.hud_image};
+        hud = Resource(layer, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+        // the swap chain copies it, as its presents run after the next frame has drawn over this one
+        flags = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
+    }
+    ffxReturnCode_t r;
+    if (g_vulkan) {
+        r = vulkan::RegisterUi(g_swap, hud, flags);
+    } else {
+        ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 d{};
+        d.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
+        d.uiResource = hud;
+        d.flags = flags;
+        r = ffxConfigure(&g_swap, &d.header);
+    }
+    static bool logged = false;
+    if (r != FFX_API_RETURN_OK && !std::exchange(logged, true)) LOGE("FSR: HUD layer setup failed (result %u)", r);
+    return r == FFX_API_RETURN_OK;
+}
+
+// frame generation for the next present; false when its setup failed
+bool Generate(const Generation& g) {
+    ffxConfigureDescFrameGeneration c{};
+    c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+    c.swapChain = g.swap;
+    g_frames = std::clamp(g.frames, 1u, kMaxGenerated);
+    c.frameGenerationCallback = GenerateFrames;
+    c.frameGenerationCallbackUserContext = &g_generate;
+    c.frameGenerationEnabled = g.enabled;
+    c.generationRect = {int32_t(g.rect[0]), int32_t(g.rect[1]), int32_t(g.rect[2]), int32_t(g.rect[3])};
+    c.frameID = g.index;
+    static bool logged = false;
+    ffxReturnCode_t r = ffxConfigure(&g_generate, &c.header);
+    bool failed = r != FFX_API_RETURN_OK;
+    if (failed && !std::exchange(logged, true)) LOGE("FSR: frame generation setup failed (result %u)", r);
+    g_generated = (!failed && g.enabled) ? g_frames.load() : 0;
+    return !failed;
+}
+
 }  // namespace
 
 void Load() {
@@ -369,26 +409,11 @@ void DestroySwapChain(VkDevice dev, const VulkanSwapChain& sc, VkSwapchainKHR sw
     sc.destroy(dev, swap, nullptr, nullptr);
 }
 
-void Configure(const Generation& g) {
-    if (!g_swap || !EnsureGeneration(g)) return;
-    ffxConfigureDescFrameGeneration c{};
-    c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
-    c.swapChain = g.swap;
-    g_frames = std::clamp(g.frames, 1u, kMaxGenerated);
-    c.frameGenerationCallback = GenerateFrames;
-    c.frameGenerationCallbackUserContext = &g_generate;
-    c.frameGenerationEnabled = g.enabled;
-    c.generationRect = {int32_t(g.rect[0]), int32_t(g.rect[1]), int32_t(g.rect[2]), int32_t(g.rect[3])};
-    c.frameID = g.index;
-    if (g.hudless || g.hudless_image) {
-        const Image hudless{g.hudless, g_vulkan ? g.format : 0, g.w, g.h, g.hudless_image};
-        c.HUDLessColor = Resource(hudless, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
-    }
-    static bool logged = false;
-    ffxReturnCode_t r = ffxConfigure(&g_generate, &c.header);
-    bool failed = r != FFX_API_RETURN_OK;
-    if (failed && !std::exchange(logged, true)) LOGE("FSR: frame generation setup failed (result %u)", r);
-    g_generated = (r == FFX_API_RETURN_OK && g.enabled) ? g_frames.load() : 0;
+bool Configure(const Generation& g) {
+    if (!g_swap) return false;
+    bool generating = EnsureGeneration(g) && Generate(g);
+    bool hud = generating && g.enabled && (g.hud || g.hud_image);
+    return RegisterHud(g, hud) && hud;
 }
 
 void Prepare(ID3D12GraphicsCommandList* cl, const Frame& f) { PrepareOn(cl, f); }

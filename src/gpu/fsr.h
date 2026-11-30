@@ -119,12 +119,13 @@ struct Generation {
     uint32_t h = 0;
     uint32_t format = 0;  // DXGI_FORMAT, on Vulkan the VkFormat
     bool hdr = false;
-    // the back buffer without the HUD, readable by shaders by the present; Vulkan's in SHADER_READ_ONLY_OPTIMAL
-    ID3D12Resource* hudless = nullptr;
-    VkImage_T* hudless_image = nullptr;
+    // the HUD alone at the back buffer's format, opaque where it is and clear elsewhere, laid over every frame shown;
+    // readable by shaders by the present, Vulkan's in SHADER_READ_ONLY_OPTIMAL
+    ID3D12Resource* hud = nullptr;
+    VkImage_T* hud_image = nullptr;
 };
-// render thread, once a frame before its present
-void Configure(const Generation& g);
+// render thread, once a frame before its present; true when the HUD is laid over, the back buffer then goes without it
+bool Configure(const Generation& g);
 // after Configure, on the render thread's list with depth and motion readable: their copy for generation
 void Prepare(ID3D12GraphicsCommandList* cl, const Frame& f);
 
