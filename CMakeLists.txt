@@ -78,12 +78,14 @@ set(IMGUI_SOURCES
 # AMD FSR 3, built from the open source AMD FSR SDK in third_party/fidelityfx with the glue in src/gpu/fsr; its
 # shaders go to the FSR folder beside the exe, compiled when first used
 set(FFX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fidelityfx)
-set(FFX_DEFINES FFX_BACKEND_DX12 FFX_UPSCALER FFX_FRAMEGENERATION NOMINMAX)
+set(FFX_DEFINES FFX_BACKEND_DX12 FFX_UPSCALER NOMINMAX)
 file(GLOB_RECURSE FFX_SOURCES CONFIGURE_DEPENDS ${FFX_DIR}/*.cpp)
+# upscaling alone: the SDK's frame generation stays out of the build
+list(FILTER FFX_SOURCES EXCLUDE REGEX "/framegeneration/")
 add_library(fidelityfx STATIC ${FFX_SOURCES})
 target_include_directories(fidelityfx PRIVATE ${FFX_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr
     ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_definitions(fidelityfx PRIVATE FFX_UPSCALER FFX_FRAMEGENERATION NOMINMAX UNICODE _UNICODE
+target_compile_definitions(fidelityfx PRIVATE FFX_UPSCALER NOMINMAX UNICODE _UNICODE
     _CRT_SECURE_NO_WARNINGS)
 # ffx_message.cpp uses FFX_UNUSED without including the header that defines it
 target_compile_options(fidelityfx PRIVATE -w -include ${FFX_DIR}/api/internal/ffx_util.h)
@@ -105,22 +107,13 @@ foreach(backend dx12 vk)
             COMPILE_DEFINITIONS ${entry}=${entry}${suffix})
     endforeach()
 endforeach()
-# the Vulkan frame generation swap chain's names its Direct3D 12 one has too
-set(FFX_VK_SWAPCHAIN_SOURCES ${FFX_VK_SOURCES})
-list(FILTER FFX_VK_SWAPCHAIN_SOURCES INCLUDE REGEX "/framegeneration/")
-foreach(name ffxProvider_Fsr3FrameGenerationSwapChain ffxWaitForPresents ffxFrameInterpolationUiComposition
-        s_uiCompositionPipeline s_uiCompositionPremulPipeline s_debugPacingPipeline s_debugPacingFrameIndex)
-    set_property(SOURCE ${FFX_VK_SWAPCHAIN_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS ${name}=${name}VK)
-endforeach()
 file(GLOB FSR_GLUE_SOURCES CONFIGURE_DEPENDS src/gpu/fsr/*.cpp)
 set_source_files_properties(src/gpu/fsr.cpp ${FSR_GLUE_SOURCES} PROPERTIES
     COMPILE_OPTIONS "-isystem;${FFX_DIR};-I${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/fsr" COMPILE_DEFINITIONS "${FFX_DEFINES}")
 file(GLOB_RECURSE FSR_SHADERS RELATIVE ${FFX_DIR} CONFIGURE_DEPENDS
     ${FFX_DIR}/api/internal/gpu/*
     ${FFX_DIR}/upscalers/fsr3/include/gpu/*
-    ${FFX_DIR}/upscalers/fsr3/internal/shaders/*
-    ${FFX_DIR}/framegeneration/fsr3/include/gpu/*
-    ${FFX_DIR}/framegeneration/fsr3/internal/shaders/*)
+    ${FFX_DIR}/upscalers/fsr3/internal/shaders/*)
 foreach(file ${FSR_SHADERS})
     configure_file(${FFX_DIR}/${file} ${CMAKE_BINARY_DIR}/FSR/shaders/${file} COPYONLY)
 endforeach()

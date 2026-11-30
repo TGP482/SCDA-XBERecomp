@@ -1,8 +1,6 @@
 Third party software in this release and the licences it is used under. clang and lld are under compiler\LLVM-LICENSE.txt.
 
-====================================================================================================
 Zydis (https://github.com/zyantific/zydis)
-====================================================================================================
 
 The MIT License (MIT)
 
@@ -27,9 +25,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-====================================================================================================
+
 Zycore (https://github.com/zyantific/zycore-c)
-====================================================================================================
 
 The MIT License (MIT)
 
@@ -54,9 +51,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-====================================================================================================
+
 toml++ (https://github.com/marzer/tomlplusplus)
-====================================================================================================
 
 MIT License
 
@@ -75,9 +71,8 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-====================================================================================================
+
 Dear ImGui (https://github.com/ocornut/imgui)
-====================================================================================================
 
 The MIT License (MIT)
 
@@ -101,9 +96,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-====================================================================================================
+
 SDL (https://github.com/libsdl-org/SDL)
-====================================================================================================
 
 Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
   
@@ -123,9 +117,8 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 
-====================================================================================================
+
 Opus (https://github.com/xiph/opus)
-====================================================================================================
 
 Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
                     Jean-Marc Valin, Timothy B. Terriberry,
@@ -172,9 +165,8 @@ https://datatracker.ietf.org/ipr/1914/
 Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
 
-====================================================================================================
+
 Vulkan-Headers (https://github.com/KhronosGroup/Vulkan-Headers), under the MIT license
-====================================================================================================
 
 MIT License
 
@@ -186,12 +178,9 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-====================================================================================================
-AMD FidelityFX
-====================================================================================================
 
 AMD FSR SDK 2.4.0 (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), source of AMD FSR 3.1.6 upscaling,
-AMD FSR 3.1.6 frame generation and its 3.1.7 swap chain, under the MIT license:
+under the MIT license
 
 Copyright (C) Advanced Micro Devices, Inc.
 
@@ -201,9 +190,8 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-====================================================================================================
+
 AMD FidelityFX CAS (https://github.com/GPUOpen-Effects/FidelityFX-CAS)
-====================================================================================================
 
 Copyright (c) 2020 Advanced Micro Devices, Inc. All rights reserved.
 
@@ -225,9 +213,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-====================================================================================================
+
 DirectX Shader Compiler, dxcompiler.dll (https://github.com/microsoft/DirectXShaderCompiler)
-====================================================================================================
 
 ==============================================================================
 LLVM Release License
@@ -295,9 +282,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-====================================================================================================
+
 DirectX Shader Compiler, dxil.dll
-====================================================================================================
 
 MICROSOFT SOFTWARE LICENSE TERMS
 
@@ -458,9 +444,8 @@ Vous pourriez avoir d’autres droits prévus par les lois de votre pays.
 Le présent contrat ne modifie pas les droits que vous confèrent les lois
 de votre pays si celles-ci ne le permettent pas.
 
-====================================================================================================
+
 XbSymbolDatabase (https://github.com/Cxbx-Reloaded/XbSymbolDatabase), source of the XDK function names in config/xdk_symbols*.toml
-====================================================================================================
 
 MIT License
 

@@ -125,18 +125,6 @@ float4 hdr10(O i) : SV_Target {
 }
 )";
 
-// frame generation's HUD layer: the shown frame where it differs from the frame without the HUD, else clear
-inline constexpr const char* kHudLayerHlsl = R"(
-Texture2D shown : register(t0);
-Texture2D bare : register(t1);
-float4 vs(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }
-float4 hud_layer(float4 pos : SV_Position) : SV_Target {
-    int3 px = int3(pos.xy, 0);
-    float3 c = shown.Load(px).rgb;
-    return any(c != bare.Load(px).rgb) ? float4(c, 1) : 0;
-}
-)";
-
 inline constexpr const char* kSmaaConfig = R"(
 cbuffer P : register(b1) { float4 metrics; };
 #define SMAA_RT_METRICS metrics
@@ -424,15 +412,7 @@ cbuffer P : register(b1) {
     float4 ndc;
     float4 zuv;
 };
-// MS: a multisampled view's, read at its first sample
-#ifdef MS
-Texture2DMS<float> depth : register(t0);
-float Depth(int2 p) { return depth.Load(p, 0); }
-#define motion motion_ms
-#else
 Texture2D<float> depth : register(t0);
-float Depth(int2 p) { return depth.Load(int3(p, 0)); }
-#endif
 Texture2D<float4> drawn : register(t1);
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 t = float2((id << 1) & 2, id & 2);
@@ -443,14 +423,11 @@ float2 motion(float4 pos : SV_Position) : SV_Target {
     float2 m = drawn.Load(int3(pos.xy, 0)).xy;
     if (m.x < 16384) return m;
     float2 n = pos.xy * ndc.xy + ndc.zw;
-    float z = (Depth(int2(pos.xy)) - zuv.x) * zuv.y;
+    float z = (depth.Load(int3(pos.xy, 0)) - zuv.x) * zuv.y;
     float4 last = mul(float4(n, z, 1), reproject);
     if (last.w <= 0) return 2;
     return clamp((last.xy / last.w - n) * zuv.zw, -2, 2);
 }
-#ifdef MS
-float depth_one(float4 pos : SV_Position) : SV_Target { return Depth(int2(pos.xy)); }
-#endif
 // FSR's reactive mask: the sprites' cover
 float reactive(float4 pos : SV_Position) : SV_Target { return drawn.Load(int3(pos.xy, 0)).z; }
 )";

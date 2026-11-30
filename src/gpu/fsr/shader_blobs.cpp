@@ -25,11 +25,7 @@
 #include <unordered_set>
 #include <vector>
 
-// each effect's blob header before its private one, which leans on it
-#include "framegeneration/fsr3/internal/ffx_frameinterpolation_shaderblobs.h"
-#include "framegeneration/fsr3/internal/ffx_frameinterpolation_private.h"
-#include "framegeneration/fsr3/internal/ffx_opticalflow_shaderblobs.h"
-#include "framegeneration/fsr3/internal/ffx_opticalflow_private.h"
+// the blob header before the private one, which leans on it
 #include "upscalers/fsr3/internal/ffx_fsr3upscaler_shaderblobs.h"
 #include "upscalers/fsr3/internal/ffx_fsr3upscaler_private.h"
 
@@ -499,48 +495,6 @@ bool UpscalerHalf(FfxFsr3UpscalerPass pass) {
     }
 }
 
-// frame generation
-constexpr const wchar_t* kGenerationGpu = L"framegeneration/fsr3/include/gpu";
-
-const wchar_t* InterpolationFile(FfxFrameInterpolationPass pass) {
-    switch (pass) {
-        case FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_AND_DILATE:
-            return L"ffx_frameinterpolation_reconstruct_and_dilate_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_SETUP: return L"ffx_frameinterpolation_setup_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_RECONSTRUCT_PREV_DEPTH:
-            return L"ffx_frameinterpolation_reconstruct_previous_depth_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_GAME_MOTION_VECTOR_FIELD:
-            return L"ffx_frameinterpolation_game_motion_vector_field_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_OPTICAL_FLOW_VECTOR_FIELD:
-            return L"ffx_frameinterpolation_optical_flow_vector_field_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_DISOCCLUSION_MASK: return L"ffx_frameinterpolation_disocclusion_mask_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_INTERPOLATION: return L"ffx_frameinterpolation_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_INPAINTING_PYRAMID:
-            return L"ffx_frameinterpolation_compute_inpainting_pyramid_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_INPAINTING: return L"ffx_frameinterpolation_inpainting_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_GAME_VECTOR_FIELD_INPAINTING_PYRAMID:
-            return L"ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.hlsl";
-        case FFX_FRAMEINTERPOLATION_PASS_DEBUG_VIEW: return L"ffx_frameinterpolation_debug_view_pass.hlsl";
-        default: return nullptr;
-    }
-}
-
-const wchar_t* OpticalFlowFile(FfxOpticalflowPass pass) {
-    switch (pass) {
-        case FFX_OPTICALFLOW_PASS_PREPARE_LUMA: return L"ffx_opticalflow_prepare_luma_pass.hlsl";
-        case FFX_OPTICALFLOW_PASS_GENERATE_OPTICAL_FLOW_INPUT_PYRAMID:
-            return L"ffx_opticalflow_compute_luminance_pyramid_pass.hlsl";
-        case FFX_OPTICALFLOW_PASS_GENERATE_SCD_HISTOGRAM: return L"ffx_opticalflow_generate_scd_histogram_pass.hlsl";
-        case FFX_OPTICALFLOW_PASS_COMPUTE_SCD_DIVERGENCE: return L"ffx_opticalflow_compute_scd_divergence_pass.hlsl";
-        case FFX_OPTICALFLOW_PASS_COMPUTE_OPTICAL_FLOW_ADVANCED_V5:
-            return L"ffx_opticalflow_compute_optical_flow_advanced_pass_v5.hlsl";
-        case FFX_OPTICALFLOW_PASS_FILTER_OPTICAL_FLOW_V5: return L"ffx_opticalflow_filter_optical_flow_pass_v5.hlsl";
-        case FFX_OPTICALFLOW_PASS_SCALE_OPTICAL_FLOW_ADVANCED_V5:
-            return L"ffx_opticalflow_scale_optical_flow_advanced_pass_v5.hlsl";
-        default: return nullptr;
-    }
-}
-
 std::wstring ShaderPath(const wchar_t* effect, const wchar_t* file) {
     return std::wstring(effect) + L"/internal/shaders/" + file;
 }
@@ -578,54 +532,5 @@ FfxErrorCode fsr3UpscalerGetPermutationBlobByIndex(FfxFsr3UpscalerPass passId, u
 
 FfxErrorCode fsr3UpscalerIsWave64(uint32_t permutationOptions, bool& isWave64) {
     isWave64 = permutationOptions & FSR3UPSCALER_SHADER_PERMUTATION_FORCE_WAVE64;
-    return FFX_OK;
-}
-
-FfxErrorCode frameInterpolationGetPermutationBlobByIndex(FfxFrameInterpolationPass passId,
-                                                         uint32_t permutationOptions, FfxShaderBlob* outBlob) {
-    const wchar_t* file = InterpolationFile(passId);
-    if (!file) return FFX_ERROR_INVALID_ENUM;
-    uint32_t o = permutationOptions;
-    std::wstring path = ShaderPath(L"framegeneration/fsr3", file);
-    Pass p;
-    p.file = path.c_str();
-    p.include = kGenerationGpu;
-    p.defines = {
-        L"FFX_FRAMEINTERPOLATION_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0",
-        L"FFX_FRAMEINTERPOLATION_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0",
-        L"FFX_FRAMEINTERPOLATION_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1",
-        L"FFX_FRAMEINTERPOLATION_OPTION_POSTPROCESSLOCKSTATUS_SAMPLERS_USE_DATA_HALF=0",
-        L"FFX_FRAMEINTERPOLATION_OPTION_UPSAMPLE_USE_LANCZOS_TYPE=2",
-        Define(L"FFX_FRAMEINTERPOLATION_OPTION_LOW_RES_MOTION_VECTORS",
-               o & FRAMEINTERPOLATION_SHADER_PERMUTATION_LOW_RES_MOTION_VECTORS),
-        Define(L"FFX_FRAMEINTERPOLATION_OPTION_JITTER_MOTION_VECTORS",
-               o & FRAMEINTERPOLATION_SHADER_PERMUTATION_JITTER_MOTION_VECTORS),
-        Define(L"FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH", o & FRAMEINTERPOLATION_SHADER_PERMUTATION_DEPTH_INVERTED),
-    };
-    p.wave64 = o & FRAMEINTERPOLATION_SHADER_PERMUTATION_FORCE_WAVE64;
-    return Get(p, outBlob);
-}
-
-FfxErrorCode frameInterpolationIsWave64(uint32_t permutationOptions, bool& isWave64) {
-    isWave64 = permutationOptions & FRAMEINTERPOLATION_SHADER_PERMUTATION_FORCE_WAVE64;
-    return FFX_OK;
-}
-
-FfxErrorCode opticalflowGetPermutationBlobByIndex(FfxOpticalflowPass passId, uint32_t permutationOptions,
-                                                  FfxShaderBlob* outBlob) {
-    const wchar_t* file = OpticalFlowFile(passId);
-    if (!file) return FFX_ERROR_INVALID_ENUM;
-    uint32_t o = permutationOptions;
-    std::wstring path = ShaderPath(L"framegeneration/fsr3", file);
-    Pass p;
-    p.file = path.c_str();
-    p.include = kGenerationGpu;
-    p.defines = {Define(L"FFX_OPTICALFLOW_OPTION_HDR_COLOR_INPUT", o & OPTICALFLOW_HDR_COLOR_INPUT)};
-    p.wave64 = o & OPTICALFLOW_SHADER_PERMUTATION_FORCE_WAVE64;
-    return Get(p, outBlob);
-}
-
-FfxErrorCode opticalflowIsWave64(uint32_t permutationOptions, bool& isWave64) {
-    isWave64 = permutationOptions & OPTICALFLOW_SHADER_PERMUTATION_FORCE_WAVE64;
     return FFX_OK;
 }
