@@ -1,12 +1,10 @@
 // the Communicator's hooks in sc4_adv.xbe (xdk/communicator.cpp)
+#include "audio/voice.h"
 #include "xdk/communicator.h"
+#include "xdk/dsound.h"
 #include "xdk/hle.h"
 
 using namespace kernel;
-
-namespace dsound {
-void MuteForVoiceLink(uint32_t stream);
-}  // namespace dsound
 
 namespace {
 
@@ -47,7 +45,7 @@ X86_FUNC(sub_0021C9F4) {
     uint32_t self = ctx.ecx;
     __imp__sub_0021C9F4(ctx, base);
     if (uint32_t stream = R32(self + kTalkerStream)) {
-        dsound::MuteForVoiceLink(stream);
+        dsound::MuteStream(stream, audio::VoiceLinkHeard);
         LOG_FIRST(4, "communicator: talker speaker stream %08X", stream);
     }
 }

@@ -39,6 +39,15 @@ FetchContent_Declare(dxc
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 opus vulkan_headers dxc)
 
+# the SDK, for its sound alone: a checkout beside this repository, else downloaded
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../XboxXBE-Recomp/cmake/XbeRecomp.cmake)
+    set(SDK ${CMAKE_CURRENT_SOURCE_DIR}/../XboxXBE-Recomp)
+else()
+    FetchContent_Declare(xbe_sdk GIT_REPOSITORY https://github.com/TGP482/XboxXBE-Recomp.git GIT_TAG main)
+    FetchContent_MakeAvailable(xbe_sdk)
+    set(SDK ${xbe_sdk_SOURCE_DIR})
+endif()
+
 file(GLOB RECOMP_CONFIGS CONFIGURE_DEPENDS config/*.toml)
 
 # What the game needs to build its code on the player's PC (src/app/game_code.cpp), beside the executables: the
@@ -126,7 +135,11 @@ endif()
 
 file(GLOB HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
 list(FILTER HOST_SOURCES EXCLUDE REGEX "/src/(game|versus)/")
-list(APPEND HOST_SOURCES ${FSR_GLUE_SOURCES})
+list(APPEND HOST_SOURCES ${FSR_GLUE_SOURCES} ${SDK}/runtime/xdk/dsound.cpp ${SDK}/runtime/xdk/dsp_image.cpp
+    ${SDK}/runtime/xdk/sound_capture.cpp ${SDK}/runtime/audio/xaudio2.cpp)
+# from the SDK's xdk/5849/layout.toml
+set_source_files_properties(${SDK}/runtime/xdk/dsound.cpp PROPERTIES COMPILE_DEFINITIONS
+    "XDK_CDirectSoundStream_Vtable=0x0;XDK_CDirectSoundStream_Vtable2=0x4;XDK_EffectsImage_Skip0=0x804;XDK_EffectsImage_Skip1=0x80C;XDK_EffectsImage_Desc=0x818")
 # SDL's and Opus's headers go to the input, gyro and voice code alone (both are linked LINK_ONLY)
 set_source_files_properties(src/core/input.cpp src/core/gyro.cpp src/audio/voice.cpp src/audio/voice_link.cpp
     PROPERTIES
@@ -178,7 +191,8 @@ function(scda_image target xbe config partitions game_dir)
     add_dependencies(${target} recompile_${target} build_info compiler_files)
     # the import library of what the executable exports to its DLL goes to the compiler folder
     set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${COMPILER_DIR})
-    target_include_directories(${target} PRIVATE src ${GEN})
+    # src first: the SDK's sound builds against this kernel
+    target_include_directories(${target} PRIVATE src ${GEN} ${SDK}/runtime)
     target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
     target_compile_options(${target} PRIVATE -fno-strict-aliasing)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)

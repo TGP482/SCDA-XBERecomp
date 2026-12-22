@@ -19,7 +19,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
-#include "audio/output.h"
+#include "audio/audio.h"
 #include "core/log.h"
 #include "gpu/backend.h"
 

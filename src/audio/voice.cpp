@@ -4,7 +4,7 @@
 
 #include <SDL3/SDL.h>
 
-#include "audio/audio.h"
+#include "audio/voice.h"
 #include "core/log.h"
 
 namespace audio {

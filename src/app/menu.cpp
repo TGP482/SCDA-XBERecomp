@@ -26,6 +26,7 @@
 #include "app/panel_colors.h"
 #include "app/translations.h"
 #include "audio/audio.h"
+#include "audio/voice.h"
 #include "core/input.h"
 #include "game/console.h"
 #include "gpu/fsr.h"

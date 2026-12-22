@@ -141,6 +141,7 @@ int64_t Now100ns();                           // system time, 100 ns since 1601
 int64_t ToDeadline(int64_t due_100ns);        // relative or absolute to a steady clock deadline in ns
 // the guest's clocks (time stamp counter, performance counter, tick count): steady time frozen while held, any thread
 std::chrono::steady_clock::time_point GuestNow();
+inline int64_t GuestNs() { return std::chrono::nanoseconds(GuestNow().time_since_epoch()).count(); }
 void HoldGuestTime(bool held);  // any thread that swaps, through a focus pause
 void QueueDpc(uint32_t dpc, uint32_t arg1, uint32_t arg2);
 void SetTimer(ObjectRef timer, int64_t due, int32_t period_ms, uint32_t dpc);

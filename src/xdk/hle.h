@@ -6,8 +6,13 @@
 #define X86_CAT_(a, b) a##b
 #define X86_CAT(a, b) X86_CAT_(a, b)
 #define SYM(name) X86_CAT(0x, SYM_##name)                 // address
+#define HAS(name) HAS_##name                              // in this image
 #define GUEST(name) X86_CAT(sub_, SYM_##name)             // the function, a host override if there is one
 #define GUEST_ORIG(name) X86_CAT(__imp__sub_, SYM_##name)  // the recompiled body
+
+namespace hle {
+using Va = uint32_t;
+}
 
 // Host implementation of a guest function: the strong definition replaces the recompiled weak one.
 #define HLE_STDCALL(name, nargs)                                          \

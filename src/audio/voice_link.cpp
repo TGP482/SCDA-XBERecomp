@@ -20,7 +20,7 @@
 #include <SDL3/SDL.h>
 
 #include "app/app.h"
-#include "audio/audio.h"
+#include "audio/voice.h"
 #include "core/log.h"
 
 namespace xnet {

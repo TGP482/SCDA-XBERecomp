@@ -24,7 +24,7 @@
 #include <random>
 
 #include "app/app.h"
-#include "audio/audio.h"
+#include "audio/voice.h"
 #include "xdk/hle.h"
 
 using kernel::HostPtr;

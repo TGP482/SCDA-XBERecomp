@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "app/app.h"
-#include "audio/audio.h"
+#include "audio/voice.h"
 #include "core/input.h"
 #include "kernel/memory.h"
 #include "xdk/communicator.h"
