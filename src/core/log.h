@@ -32,8 +32,10 @@ inline constexpr bool kVerbose = true;
 #define LOGR(...) ::logx::Write(::logx::Level::Report, __VA_ARGS__)
 
 // logs only the first n times a call site is reached
-#define LOG_FIRST(n, ...)                                  \
-    do {                                                   \
-        static std::atomic<int> _c{0};                     \
-        if (_c.fetch_add(1, std::memory_order_relaxed) < (n)) LOGI(__VA_ARGS__); \
+#define LOG_FIRST_AS(LOG, n, ...)                                               \
+    do {                                                                        \
+        static std::atomic<int> _c{0};                                          \
+        if (_c.fetch_add(1, std::memory_order_relaxed) < (n)) LOG(__VA_ARGS__); \
     } while (0)
+#define LOG_FIRST(n, ...) LOG_FIRST_AS(LOGI, n, __VA_ARGS__)
+#define LOGR_FIRST(n, ...) LOG_FIRST_AS(LOGR, n, __VA_ARGS__)
