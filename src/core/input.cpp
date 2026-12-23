@@ -377,7 +377,7 @@ constexpr Name kNames[] = {
     {'S', "S"}, {'T', "T"}, {'U', "U"}, {'V', "V"}, {'W', "W"}, {'X', "X"}, {'Y', "Y"}, {'Z', "Z"},
     {'0', "0"}, {'1', "1"}, {'2', "2"}, {'3', "3"}, {'4', "4"}, {'5', "5"}, {'6', "6"}, {'7', "7"}, {'8', "8"},
     {'9', "9"},
-    {VK_F1, "F1"}, {VK_F2, "F2"}, {VK_F4, "F4"}, {VK_F5, "F5"}, {VK_F6, "F6"}, {VK_F7, "F7"},
+    {VK_F1, "F1"}, {VK_F2, "F2"}, {VK_F5, "F5"}, {VK_F6, "F6"}, {VK_F7, "F7"},
     {VK_F8, "F8"}, {VK_F9, "F9"}, {VK_F10, "F10"}, {VK_F11, "F11"}, {VK_F12, "F12"},
     {VK_NUMPAD0, "Numpad0"}, {VK_NUMPAD1, "Numpad1"}, {VK_NUMPAD2, "Numpad2"}, {VK_NUMPAD3, "Numpad3"},
     {VK_NUMPAD4, "Numpad4"}, {VK_NUMPAD5, "Numpad5"}, {VK_NUMPAD6, "Numpad6"}, {VK_NUMPAD7, "Numpad7"},
@@ -1331,12 +1331,12 @@ uint64_t Pads() {
     return down;
 }
 
-// F3 and the host keys belong to the host; modifiers (Alt+Tab), the Windows keys, Print Screen, the lock
+// F3, F4 and the host keys belong to the host; modifiers (Alt+Tab), the Windows keys, Print Screen, the lock
 // keys and the media keys are no answer to "press a key", nor are codes Windows leaves unassigned or reserved: some
 // keyboards' Print Screen comes as 0xFF, and the 0xC1..0xDA block is the pads' own
 bool AnswerKey(int vk) {
     switch (vk) {
-        case VK_F3: case VK_SNAPSHOT: case VK_SHIFT: case VK_CONTROL: case VK_MENU:
+        case VK_F3: case VK_F4: case VK_SNAPSHOT: case VK_SHIFT: case VK_CONTROL: case VK_MENU:
         case VK_LSHIFT: case VK_RSHIFT: case VK_LCONTROL: case VK_RCONTROL: case VK_LMENU: case VK_RMENU:
         case VK_LWIN: case VK_RWIN: case VK_APPS: case VK_CAPITAL: case VK_NUMLOCK: case VK_SCROLL: case VK_PAUSE:
         case 0x07: case 0x0A: case 0x0B: case 0x0E: case 0x0F: case 0x5E: case 0xE0: case 0xE8: case 0xFF:

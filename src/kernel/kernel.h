@@ -167,6 +167,12 @@ ThreadRef CurrentRef();
 void StartHostThread(const char* name, std::function<void(X86Context&)> fn);
 void RunDpcs(X86Context& ctx);
 void InitKernelData();
+// return addresses found in the stack's first words, the cheapest way to place a guest event
+struct StackEntry {
+    uint32_t offset;  // from esp
+    uint32_t returns_to;
+};
+std::vector<StackEntry> GuestStack(const X86Context& ctx, int words);
 void LogGuestStack(X86Context& ctx, int words);
 X86Context& CurrentContext();
 ThreadRef CreateThread(uint32_t stack_size, uint32_t tls_size, uint32_t system_routine, uint32_t start_routine,

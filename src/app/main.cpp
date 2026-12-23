@@ -25,6 +25,7 @@
 #include "gpu/backend.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
+#include "xdk/sound_capture.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -146,6 +147,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KEYDOWN:
             if (HostKey(wp, lp)) return 0;
             if (wp == VK_F3) DumpThreads();
+            if (wp == VK_F4 && !(lp & (1 << 30))) dsound::g_toggle_capture();
             if (wp == VK_ESCAPE && MenuOpen() && !Capturing()) ToggleMenu();
             else if (wp == VK_ESCAPE && ConsoleOpen()) ToggleConsole();
             if (input::ConsoleKey(int(wp)) && !MenuOpen() && !(lp & (1 << 30))) ToggleConsole();
@@ -347,6 +349,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (dsound::g_capture) dsound::g_toggle_capture();
     if (app::g_mode_changed) ChangeDisplaySettingsW(nullptr, 0);
     gpu::SavePipelineCache();
     logx::Flush();
