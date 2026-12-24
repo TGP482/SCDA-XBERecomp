@@ -137,9 +137,12 @@ file(GLOB HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
 list(FILTER HOST_SOURCES EXCLUDE REGEX "/src/(game|versus)/")
 list(APPEND HOST_SOURCES ${FSR_GLUE_SOURCES} ${SDK}/runtime/xdk/dsound.cpp ${SDK}/runtime/xdk/dsp_image.cpp
     ${SDK}/runtime/xdk/sound_capture.cpp ${SDK}/runtime/audio/xaudio2.cpp)
-# from the SDK's xdk/5849/layout.toml
-set_source_files_properties(${SDK}/runtime/xdk/dsound.cpp PROPERTIES COMPILE_DEFINITIONS
-    "XDK_CDirectSoundStream_Vtable=0x0;XDK_CDirectSoundStream_Vtable2=0x4;XDK_EffectsImage_Skip0=0x804;XDK_EffectsImage_Skip1=0x80C;XDK_EffectsImage_Desc=0x818")
+# how this game's DirectSound library is laid out, read from the SDK so a new key there reaches the sound
+set(XDK_LAYOUT ${SDK}/xdk/5849/layout.toml)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${XDK_LAYOUT})
+file(STRINGS ${XDK_LAYOUT} XDK_KEYS REGEX "^[A-Za-z0-9_]+ *=")
+list(TRANSFORM XDK_KEYS REPLACE "^([A-Za-z0-9_]+) *= *([0-9A-Fa-fx]+).*" "XDK_\\1=\\2")
+set_source_files_properties(${SDK}/runtime/xdk/dsound.cpp PROPERTIES COMPILE_DEFINITIONS "${XDK_KEYS}")
 # SDL's and Opus's headers go to the input, gyro and voice code alone (both are linked LINK_ONLY)
 set_source_files_properties(src/core/input.cpp src/core/gyro.cpp src/audio/voice.cpp src/audio/voice_link.cpp
     PROPERTIES
